@@ -29,6 +29,13 @@ def _have_duo():
 
 
 class TestDuoInput(unittest.TestCase):
+    def test_correction_curve_is_local(self):
+        r = np.linspace(0.5, 3.0, 200)
+        c = duo.correction_curve([1.0, 10.0, -5.0], r, 1.2, 0.2)
+        self.assertAlmostEqual(float(duo.correction_curve([1.0, 10.0, -5.0], [1.2], 1.2, 0.2)[0]), 1.0)
+        self.assertLess(abs(c[-1]), 1e-6)
+        self.assertLess(abs(c[0]), 1e-6)
+
     def test_input_conventions(self):
         mol = molecule_from_dict(_cfg("n2_fps.toml"))
         spec = BandSpec("B", "A", [0, 1], [0, 1], Jmax=10)
@@ -79,6 +86,13 @@ class TestDuoAgainstMethodB(unittest.TestCase):
         self.assertAlmostEqual(xa[np.argmax(ya)], xb[np.argmax(yb)], delta=0.01)
         rb, ra = bb[(0, 1)] / bb[(0, 0)], ba[(0, 1)] / ba[(0, 0)]
         self.assertAlmostEqual(ra / rb, 1.0, delta=0.01)
+
+    def test_refinement_reduces_residuals(self):
+        mol = molecule_from_dict(_cfg("n2_fps.toml"))
+        spec = BandSpec("B", "A", [0, 1, 2], [0, 1], Jmax=20)
+        r = duo.refine(mol, spec, atoms=["N-14", "N-14"], iterations=3)
+        self.assertLess(r["rms_final"], 0.25 * r["rms_initial"])
+        self.assertLess(r["rms_final"], 0.15)
 
     def test_fps_peak(self):
         o = self._both("n2_fps.toml", [2], [0], 765, 780, 0.2)

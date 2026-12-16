@@ -28,6 +28,7 @@ def run(cfg: dict, method: str | None = None):
             rows += compute_lines(mol, spec)
         elif method in ("A", "duo"):
             from .duo import compute_lines_duo
+            duo_report = {}
             dcfg = cfg.get("duo", {})
             atoms = dcfg.get("atoms") or cfg["molecule"].get("atoms")
             if not atoms:
@@ -36,7 +37,16 @@ def run(cfg: dict, method: str | None = None):
                                       executable=dcfg.get("executable"),
                                       workdir=dcfg.get("workdir"),
                                       npoints=dcfg.get("npoints", 501),
-                                      coupling_degree=dcfg.get("coupling_degree", 2))
+                                      coupling_degree=dcfg.get("coupling_degree", 2),
+                                      refine_curves=bool(dcfg.get("refine", False)),
+                                      refine_options={k: dcfg[k] for k in
+                                                      ("pec_degree", "bob_degree", "j_step",
+                                                       "iterations") if k in dcfg},
+                                      report=duo_report)
+            if dcfg.get("refine", False):
+                print(f"Duo refinement {spec.upper}-{spec.lower}: rms "
+                      f"{duo_report['rms_initial']:.3f} -> {duo_report['rms_final']:.3f} cm-1 "
+                      f"({duo_report['n_data']} levels)")
         else:
             raise ValueError(f"unknown method {method!r} (use 'B' or 'A')")
     add_intensities(rows, mode=sim.get("mode", "emission"),

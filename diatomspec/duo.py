@@ -65,6 +65,13 @@ class _StateCurves:
         self.U = self.pot(grid)
         E, V = dvr_states(self.pot, mu, grid, vmax + 1)
         self.Evib, self.V = E, V
+        # half-width of the classically allowed region of the highest level used
+        from .vibration import rkr_turning_points
+        try:
+            _, _, ri, ro = rkr_turning_points(st, mu, vmax + 1, dv=1.0)
+            self.width = float(max(self.re - ri[-1], ro[-1] - self.re))
+        except Exception:
+            self.width = 0.3
         c0 = st.constants(0)
         # place the potential so that the v=0 vibrational level sits at T_0
         self.Te_eff = c0["T"] - E[0]
@@ -83,6 +90,17 @@ class _StateCurves:
         return [float(c) for c in coef]
 
 
+def correction_curve(coef, r, re: float, width: float):
+    """Localised correction sum c_k y^k exp(-(y/(1.5 w))^4), y = r - r_e.
+
+    Equal to the plain polynomial inside the region probed by the fitted levels
+    and decays smoothly outside, so the walls and the dissociation region are
+    left untouched."""
+    y = np.asarray(r, dtype=float) - re
+    damp = np.exp(-(y / (1.5 * width)) ** 4)
+    return sum(c * y ** k for k, c in enumerate(coef)) * damp
+
+
 def _poly_block(head: str, name: str, lines: list[str], coef: list[float],
                 re: float, factor: str | None = None) -> str:
     out = [head, f'name "{name}"'] + lines
@@ -99,7 +117,13 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
                 npoints: int = 501, extra_v: int = 3, energy_window: float | None = None,
                 freq_window: tuple[float, float] | None = None,
                 temperature: float = 300.0, coupling_degree: int = 2,
-                shifts: dict[str, float] | None = None) -> tuple[str, dict]:
+                shifts: dict[str, float] | None = None,
+                pec_corr: dict[str, list[float]] | None = None,
+                bobrot: dict[str, list[float]] | None = None,
+                states_only: bool = False, jmax: float | None = None) -> tuple[str, dict]:
+    """pec_corr[name]: additive PEC correction sum c_k (r - r_e)^k (cm^-1, Angstrom).
+    bobrot[name]: Duo bob-rot alpha(r) = sum a_k (r - r_e)^k, i.e. the rotational
+    kinetic energy is multiplied by (1 + alpha(r))."""
     """Return (Duo input text, info dict)."""
     if mol.reduced_mass is None:
         raise ValueError("reduced mass is required for Duo")
@@ -122,7 +146,7 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
 
     half = up.half_integer_J
     jmin = 0.5 if half else 0.0
-    jmax = spec.Jmax + 1
+    jmax = spec.Jmax + 1 if jmax is None else jmax
     vmax_c = [max(vu) + extra_v, max(vl) + extra_v]
     homo = mol.homonuclear
     txt = [f"(diatomspec: method A input for {mol.name})",
@@ -151,8 +175,11 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
                 "type grid", "units angstroms cm-1", "values"]
         # tabulate on a slightly wider, coarser grid than Duo's own grid
         rg = np.linspace(rmin - 0.05, rmax + 0.05, 400)
-        for r, u in zip(rg, cv.pot(rg)):
-            txt.append(f"  {r:.8f}  {u + cv.Te_eff:.8f}")
+        corr = (pec_corr or {}).get(n)
+        dU = (correction_curve(corr, rg, cv.re, cv.width) if corr and any(corr)
+              else np.zeros_like(rg))
+        for r, u, d in zip(rg, cv.pot(rg), dU):
+            txt.append(f"  {r:.8f}  {u + cv.Te_eff + d:.8f}")
         txt.append("end\n")
         info["Te_eff"][n] = cv.Te_eff
     for n in order:
@@ -176,6 +203,11 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
             txt.append(_poly_block(f"spin-rot {i} {i}", f"<{st.label}|SR|{st.label}>",
                                    [f"spin {S:g} {S:g}", f"lambda {L} {L}"],
                                    cp["gamma"], cv.re, "1.0"))
+        bc = (bobrot or {}).get(n)
+        if bc and any(bc):
+            txt.append(_poly_block(f"bob-rot {i} {i}", f"<{st.label}|BR|{st.label}>",
+                                   [f"spin {S:g} {S:g}", f"lambda {L} {L}"],
+                                   list(bc), cv.re, "1.0"))
         if L == 1:
             def comb(a, b, c):
                 n_ = max(len(cp["o"]), len(cp["p"]), len(cp["q"]))
@@ -206,7 +238,10 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
     fw = freq_window or (0.0, ewin)
     txt += ["INTENSITY", "  absorption", "  thresh_intens 1e-60", "  thresh_line 1e-60",
             "  thresh_einstein 1e-60",
-            f"  temperature {temperature:g}", f"  linelist {linelist}",
+            f"  temperature {temperature:g}", f"  linelist {linelist}"]
+    if states_only:
+        txt.append("  states-only")
+    txt += [
             f"  J, {jmin:g}, {jmax:g}", f"  freq-window {fw[0]:g}, {fw[1]:g}",
             f"  energy low -0.001, {ewin:g}, upper -0.001, {ewin:g}", "END", ""]
     return "\n".join(txt), info
@@ -348,15 +383,32 @@ def _lowest_levels_duo(mol: Molecule, wd, linelist: str, names) -> dict[str, flo
 def compute_lines_duo(mol: Molecule, spec: BandSpec, *, atoms: list[str],
                       executable: str | None = None, workdir: str | None = None,
                       npoints: int = 501, coupling_degree: int = 2,
-                      calibrate: bool = True) -> list[dict]:
+                      calibrate: bool = True, refine_curves: bool = False,
+                      refine_options: dict | None = None,
+                      report: dict | None = None) -> list[dict]:
     """Method A counterpart of spectrum.compute_lines.
 
     calibrate: Duo's zero-point energy on its own grid differs slightly
     (~0.1-2 cm^-1) from the DVR used to place the potentials. A first run is
     used to measure this and the upper potential is shifted so that the
     lowest v=0 levels of both states are spaced as in method B.
+    refine_curves: instead, fit PEC and bob-rot corrections (see ``refine``) so
+    that Duo reproduces the method-B levels of all requested v and J.
+    report: if a dict is given, refinement results are stored in it.
     """
     name = "duo_linelist"
+    if refine_curves:
+        res = refine(mol, spec, atoms=atoms, executable=executable,
+                     workdir=(str(pathlib.Path(workdir) / "refine") if workdir else None),
+                     npoints=npoints, coupling_degree=coupling_degree,
+                     **(refine_options or {}))
+        if report is not None:
+            report.update(res)
+        text, info = build_input(mol, spec, atoms=atoms, linelist=name, npoints=npoints,
+                                 coupling_degree=coupling_degree,
+                                 pec_corr=res["pec_corr"], bobrot=res["bobrot"])
+        wd, _ = run_duo(text, executable, workdir)
+        return lines_from_duo(mol, spec, wd, name, info)
     text, info = build_input(mol, spec, atoms=atoms, linelist=name, npoints=npoints,
                              coupling_degree=coupling_degree)
     wd, _ = run_duo(text, executable, workdir)
@@ -374,3 +426,140 @@ def compute_lines_duo(mol: Molecule, spec: BandSpec, *, atoms: list[str],
             info = info2
             wd, _ = run_duo(text, executable, wd)
     return lines_from_duo(mol, spec, wd, name, info)
+
+
+# ---------------------------------------------------------------------------
+# refinement: correct the Duo curves so that Duo reproduces method-B term values
+# ---------------------------------------------------------------------------
+
+def _target_levels(mol: Molecule, name: str, vlist, jlist) -> dict:
+    """Method-B energies grouped by (v, J, parity), sorted."""
+    from .hamiltonian import solve_J
+    st = mol.states[name]
+    out = {}
+    for v in vlist:
+        c = st.constants(v)
+        for J in jlist:
+            _, lv = solve_J(st, v, c, J)
+            for p in (1, -1):
+                e = sorted(l.energy for l in lv if l.parity == p)
+                if e:
+                    out[(v, J, "+" if p > 0 else "-")] = e
+    return out
+
+
+def _duo_levels(path, label: str) -> dict:
+    out = {}
+    for s in read_states(path).values():
+        if s["state"] == label:
+            out.setdefault((s["v"], s["J"], s["parity"]), []).append(s["E"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def refine(mol: Molecule, spec: BandSpec, *, atoms: list[str], executable: str | None = None,
+           workdir: str | None = None, npoints: int = 501, coupling_degree: int = 2,
+           pec_degree: int = 3, bob_degree: int = 1, j_step: float = 5.0,
+           iterations: int = 6, verbose: bool = False) -> dict:
+    """Fit additive PEC corrections and bob-rot curves so that Duo's levels match
+    the effective-Hamiltonian (method B) levels of the requested v and J.
+
+    Levenberg-Marquardt with a Jacobian from Duo finite differences.
+    Data: all fine-structure components for J = Jmin, Jmin+j_step, ... <= Jmax,
+    for every v in spec.v_upper / spec.v_lower. The lowest lower-state level is
+    the common energy reference, so the lower state has no constant term.
+
+    Returns dict(pec_corr, bobrot, rms_initial, rms_final, history, n_data).
+    """
+    up, lo = mol.states[spec.upper], mol.states[spec.lower]
+    jmin = 0.5 if up.half_integer_J else 0.0
+    jlist = [jmin + k * j_step for k in range(int((spec.Jmax - jmin) // j_step) + 1)]
+    jlist = sorted(set(jlist + [jmin + 1, jmin + 2]))
+    jfit_max = max(jlist)
+    targets = {up.name: _target_levels(mol, up.name, spec.v_upper, jlist),
+               lo.name: _target_levels(mol, lo.name, spec.v_lower, jlist)}
+    ref_key = min(targets[lo.name], key=lambda k: targets[lo.name][k][0])
+    e_ref_B = targets[lo.name][ref_key][0]
+    wd = pathlib.Path(workdir or tempfile.mkdtemp(prefix="diatomspec_refine_"))
+
+    # parameter vector layout
+    layout = []          # (state, kind, k)
+    for n in (up.name, lo.name):
+        k0 = 0 if n == up.name else 1
+        layout += [(n, "pec", k) for k in range(k0, pec_degree + 1)]
+        layout += [(n, "bob", k) for k in range(bob_degree + 1)]
+    steps = np.array([(1.0 if kind == "pec" else 1e-5) / 0.1 ** k for _, kind, k in layout])
+
+    def unpack(x):
+        pec = {up.name: [0.0] * (pec_degree + 1), lo.name: [0.0] * (pec_degree + 1)}
+        bob = {up.name: [0.0] * (bob_degree + 1), lo.name: [0.0] * (bob_degree + 1)}
+        for (n, kind, k), val in zip(layout, x):
+            (pec if kind == "pec" else bob)[n][k] = float(val)
+        return pec, bob
+
+    labels: list = []
+
+    def residuals(x, tag):
+        pec, bob = unpack(x)
+        text, _ = build_input(mol, spec, atoms=atoms, linelist="ref", npoints=npoints,
+                              coupling_degree=coupling_degree, pec_corr=pec, bobrot=bob,
+                              states_only=True, jmax=jfit_max)
+        d = wd / tag
+        run_duo(text, executable, d)
+        res = []
+        labels.clear()
+        dl = {n: _duo_levels(d / "ref.states", mol.states[n].label) for n in targets}
+        if ref_key not in dl[lo.name]:
+            raise RuntimeError("Duo did not return the reference level")
+        e_ref_D = dl[lo.name][ref_key][0]
+        for n in (up.name, lo.name):
+            for key, eb in sorted(targets[n].items()):
+                ed = dl[n].get(key)
+                if ed is None or len(ed) < len(eb):
+                    raise RuntimeError(f"Duo levels missing for {n} {key}")
+                res += [(a - e_ref_D) - (b - e_ref_B) for a, b in zip(ed, eb)]
+                labels.extend((n,) + key + (i,) for i in range(len(eb)))
+        return np.array(res)
+
+    x = np.zeros(len(layout))
+    r = residuals(x, "it0")
+    hist = [float(np.sqrt(np.mean(r ** 2)))]
+    if verbose:
+        print(f"initial rms {hist[-1]:.4f} cm-1 ({len(r)} levels, {len(x)} parameters)")
+    errors = []
+    for it in range(1, iterations + 1):
+        # Jacobian by forward differences (re-evaluated every iteration)
+        Jm = np.empty((len(r), len(x)))
+        for i in range(len(x)):
+            xp = x.copy(); xp[i] += steps[i]
+            Jm[:, i] = (residuals(xp, f"jac{i}") - r) / steps[i]
+        scale = np.linalg.norm(Jm, axis=0)
+        scale[scale == 0] = 1.0
+        A = Jm / scale
+        AtA, Atr = A.T @ A, A.T @ r
+        accepted = False
+        for mu in (1e-6, 1e-4, 1e-2, 1e-1, 1.0):     # Levenberg-Marquardt damping
+            dx = -np.linalg.solve(AtA + mu * np.eye(len(x)), Atr) / scale
+            try:
+                r_new = residuals(x + dx, f"it{it}")
+            except RuntimeError as exc:
+                errors.append(str(exc).splitlines()[0])
+                continue
+            rms = float(np.sqrt(np.mean(r_new ** 2)))
+            if verbose:
+                print(f"iteration {it} (mu {mu:g}): rms {rms:.4f} cm-1")
+            if rms < hist[-1]:
+                accepted = True
+                break
+        if not accepted:
+            break
+        x, r = x + dx, r_new
+        hist.append(rms)
+        if hist[-2] - hist[-1] < 2e-3:
+            break
+    if verbose and errors:
+        print("rejected steps:", errors[:3])
+    r = residuals(x, "final")
+    pec, bob = unpack(x)
+    return dict(pec_corr=pec, bobrot=bob, rms_initial=hist[0], rms_final=hist[-1],
+                history=hist, n_data=len(r), n_param=len(x),
+                residuals=list(zip(labels, r.tolist())))

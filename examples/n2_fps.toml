@@ -320,3 +320,8 @@ atoms = ["N-14", "N-14"]
 # executable = "path/to/duo.exe"
 # npoints = 501           # Duo integration grid
 # coupling_degree = 2     # max degree of the fitted coupling curves in r
+refine = false            # true: fit PEC/bob-rot corrections so that Duo reproduces
+                          #       the method-B levels of all requested v and J
+# pec_degree = 3          # degree of the localised additive PEC correction
+# bob_degree = 1          # degree of the bob-rot (rotational g-factor) curve
+# j_step = 5              # J sampling of the levels used in the refinement
