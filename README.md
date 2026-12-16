@@ -1,8 +1,9 @@
 # diatomspec
 
-分光定数から二原子分子の回転・振動・電子スペクトルを計算する Python パッケージです（プロトタイプ）。
+分光定数から二原子分子の回転・振動・電子スペクトルを計算する Python パッケージです（プロトタイプ）。計算方式は 2 つあり、同じ入力ファイルから切り替えて使えます。
 
-Duo のようにポテンシャル曲線から解き直すのではなく、**有効ハミルトニアン方式**（PGOPHER などと同じ方式）で計算します。各振動準位 v の回転構造は、分光定数から組んだ Hund の場合 (a) 基底の行列を J ごとに対角化して求めます。そのため、入力した定数がそのまま準位に反映されます。
+- **方式B（既定）：有効ハミルトニアン**（PGOPHER などと同じ方式）。各振動準位 v の回転構造を、分光定数から組んだ Hund の場合 (a) 基底の行列を J ごとに対角化して求めます。入力した定数がそのまま準位に反映されます。
+- **方式A：Duo 連携**。定数からポテンシャル曲線と結合曲線を作って [Duo](https://github.com/ExoMol/Duo) の入力を生成し、Duo で変分計算した線リストを読み込みます。振動と回転の相互作用（遠心力歪み、J に依存する FCF）や、高い振動準位まで、曲線から一貫して計算されます。
 
 ![N2 second positive system](docs/n2_sps.png)
 
@@ -25,6 +26,7 @@ Duo のようにポテンシャル曲線から解き直すのではなく、**�
 ```powershell
 pip install numpy scipy matplotlib
 python -m diatomspec examples/n2_sps.toml --lines lines.csv --spectrum spec.csv --plot spec.png
+python -m diatomspec examples/n2_sps.toml --method A --plot spec_duo.png   # 方式A（Duo）
 python examples/plot_n2_sps.py      # docs/n2_sps.png を再生成
 python -m unittest discover -s tests -t .
 ```
@@ -95,6 +97,39 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 ![N2 first positive system](docs/n2_fps.png)
 ![N2+ first negative system](docs/n2p_fns.png)
 
+## 方式A（Duo 連携）
+
+```powershell
+$env:DUO_EXE = "C:\path\to\duo.exe"     # または [duo] executable = "..."、または PATH 上の duo
+python -m diatomspec examples/n2_fps.toml --method A --lines lines_duo.csv
+python examples/compare_methods.py          # 方式AとBの比較図 docs/method_A_vs_B.png
+```
+
+Duo 本体は同梱していません。[ExoMol/Duo](https://github.com/ExoMol/Duo) の `executables/` にある Windows 用のビルド済み実行ファイル（動作確認は `duo-win-220626.exe`）を使うか、ソースからビルドしてください。入力ファイルには `[duo] atoms = ["N-14", "N-14"]` が必要です。
+
+定数から Duo の入力への変換規則：
+
+| 項目 | Duo への渡し方 |
+|---|---|
+| ポテンシャル | RKR（`potential = "morse"` なら Morse）を格子で与える。v ごとの T と B が 3 準位以上あれば、それらに合わせた多項式から RKR を作り、なければ平衡定数を使う |
+| エネルギー原点 | v=0 の準位が T_0 に来るように置く。さらに 1 回目の Duo 実行で零点エネルギーのずれを測り、上の状態の最低準位が方式Bと一致するよう、ずらして再計算する |
+| A | `spin-orbit` の対角要素 A·Λ·Σ（Σ = S） |
+| λ | `spin-spin` の f_SS = (2/3)λ |
+| γ | `spin-rot` |
+| o, p, q | `lambda-opq` = o+p+q、`lambda-p2q` = p+2q、`lambda-q` = q |
+| v 依存性 | 各定数を r の多項式（既定は 2 次まで）にし、振動の期待値 ⟨v|X(r)|v⟩ が各準位の値と一致するよう最小二乗で決める |
+| 遷移モーメント | 1 D の定数（または `tdm_poly`）。Einstein A から S ∝ A(2J′+1)/ν³ を求め、方式Bと同じ強度計算に渡す |
+
+方式Bとの比較：
+
+- 低い J の準位は 0.001 cm⁻¹ で一致しました。e/f の並び、つまり Λ型二重項とスピン–スピン項の符号規約まで一致しています。
+- バンド強度比は 0.1% 以内で一致しました。
+- 較正した v=0 のバンドでは、線位置のずれが 0.05 cm⁻¹ 未満です（相互相関で評価）。
+- v>0 では、RKR ポテンシャルから Duo で解いた振動エネルギーの誤差が残り、N₂ FPS 2-0 で約 0.3 cm⁻¹ ずれます。
+- 高い J では、遠心力歪みをポテンシャルの形から計算するため、入力した D との差が出ます（N₂ SPS の C 状態で J=20 のとき約 0.4 cm⁻¹）。
+
+![method A vs B](docs/method_A_vs_B.png)
+
 ## 規約
 
 - 基底は |Λ_s, Σ, Ω; J⟩（Λ_s = ±Λ、Ω = Λ_s + Σ）。分子固定系の J± は異常交換関係に従います（J₊ は Ω を下げる）。
@@ -122,6 +157,7 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 - FCF は回転なし（J = 0）の波動関数から計算しています（Herman–Wallis 効果なし）。
 - 一次の RKR です。高次の Dunham 項が大きい状態では、DVR の振動準位が G(v) から数 cm⁻¹ ずれることがあります（線位置は定数から直接計算するので影響しません）。
 - 二原子分子のみに対応しています。
+- 方式A：A_D、λ_D、γ_D、p_D、q_D などの D 項は Duo に渡していません。v ごとの振動エネルギーの精度は、RKR ポテンシャルの精度で決まります。
 - 多数の行列を Python で組み立てているため、Jmax が大きく多数のバンドを含む計算では数十秒かかります。
 
 ## 謝辞・ライセンス

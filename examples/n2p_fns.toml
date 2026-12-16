@@ -51,6 +51,7 @@ gamma  = 0.0229
 B = 2.07456
 
 [simulation]
+method = "B"         # "B": effective Hamiltonian | "A": Duo
 mode  = "emission"
 units = "energy"
 T_rot = 350.0
@@ -70,3 +71,11 @@ range   = [350.0, 480.0]
 step    = 0.002
 profile = "gaussian"
 fwhm    = 0.10
+
+# Method A (Duo): python -m diatomspec FILE --method A
+# The Duo executable is taken from `executable` below, $DUO_EXE, or PATH.
+[duo]
+atoms = ["N-14", "N-14"]
+# executable = "path/to/duo.exe"
+# npoints = 501           # Duo integration grid
+# coupling_degree = 2     # max degree of the fitted coupling curves in r

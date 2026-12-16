@@ -85,6 +85,50 @@ class ElectronicState:
         x = v + 0.5
         return e["Be"] - e.get("alphae", 0.0) * x + e.get("gammae", 0.0) * x ** 2
 
+    # -- functions used to build the potential (RKR) ---------------------
+    def _level_fit(self):
+        """Polynomial fits of explicit per-level T and B (needs >= 3 levels).
+
+        Returns (Te, G-coefficients, B-coefficients) in powers of x = v+1/2,
+        or None when too few levels are given.
+        """
+        if getattr(self, "_fit_cache", None) is not None:
+            return self._fit_cache or None
+        vs = sorted(v for v, c in self.levels.items() if "T" in c and "B" in c)
+        if len(vs) < 3 or vs[:3] != [0, 1, 2]:
+            self._fit_cache = False
+            return None
+        import numpy as np
+        x = np.array(vs, dtype=float) + 0.5
+        T = np.array([self.levels[v]["T"] for v in vs])
+        Bv = np.array([self.levels[v]["B"] for v in vs])
+        degG = min(4, len(vs) - 2)          # leave at least 1 dof
+        degB = min(3, len(vs) - 2)
+        cg = np.polynomial.polynomial.polyfit(x, T, degG)
+        cb = np.polynomial.polynomial.polyfit(x, Bv, degB)
+        self._fit_cache = (float(cg[0]), cg[1:].tolist(), cb.tolist())
+        return self._fit_cache
+
+    def G_pot(self, v):
+        """G(v) above the minimum used for the potential: fitted to the
+        per-level T values when available, else the equilibrium expansion."""
+        f = self._level_fit()
+        if f is None:
+            return self.G(v)
+        x = v + 0.5
+        return sum(c * x ** (k + 1) for k, c in enumerate(f[1]))
+
+    def B_pot(self, v):
+        f = self._level_fit()
+        if f is None:
+            return self.Bv(v)
+        x = v + 0.5
+        return sum(c * x ** k for k, c in enumerate(f[2]))
+
+    def Be_pot(self) -> float:
+        f = self._level_fit()
+        return float(f[2][0]) if f is not None else float(self.equilibrium["Be"])
+
     def has_potential_constants(self) -> bool:
         e = self.equilibrium
         return all(k in e for k in ("we", "Be"))

@@ -21,7 +21,7 @@ HBAR2_2 = 16.857629206
 
 
 def r_e(state: ElectronicState, mu: float) -> float:
-    return math.sqrt(HBAR2_2 / (mu * state.equilibrium["Be"]))
+    return math.sqrt(HBAR2_2 / (mu * state.Be_pot()))
 
 
 def rkr_turning_points(state: ElectronicState, mu: float, vmax: float,
@@ -30,7 +30,7 @@ def rkr_turning_points(state: ElectronicState, mu: float, vmax: float,
     x, w = np.polynomial.legendre.leggauss(nquad)
     vs = np.concatenate([[-0.49, -0.47, -0.44, -0.4, -0.35, -0.28, -0.2, -0.1],
                          np.arange(0.0, vmax + 1e-9, dv)])
-    G, B = state.G, state.Bv
+    G, B = state.G_pot, state.B_pot
     r_in, r_out, U = [], [], []
     for v in vs:
         smax = math.sqrt(v + 0.5)
@@ -168,7 +168,7 @@ def band_factors(upper: ElectronicState, lower: ElectronicState, mu: float,
     else:
         R = ov
     for st, E in ((upper, Eu), (lower, El)):
-        G = np.array([st.G(v) for v in range(len(E))])
+        G = np.array([st.G_pot(v) for v in range(len(E))])
         err = np.abs(E - G).max()
         if err > max(2.0, 0.005 * st.equilibrium.get("we", 0.0)):
             warnings.warn(f"{st.name}: DVR levels differ from G(v) by up to {err:.2f} cm-1")

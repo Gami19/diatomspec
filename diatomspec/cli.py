@@ -1,4 +1,4 @@
-"""Command line: python -m diatomspec input.toml [--lines L.csv] [--spectrum S.csv] [--plot P.png]"""
+"""Command line: python -m diatomspec input.toml [--method A|B] [--lines L.csv] [--spectrum S.csv] [--plot P.png]"""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from .spectrum import (BandSpec, compute_lines, add_intensities, synthesize,
                        write_lines, write_spectrum)
 
 
-def run(cfg: dict):
+def run(cfg: dict, method: str | None = None):
     mol = molecule_from_dict(cfg)
     sim = cfg.get("simulation", {})
     rows = []
+    method = str(sim.get("method", "B")) if method is None else method
     for t in sim.get("transitions", []):
         spec = BandSpec(
             upper=t["upper"], lower=t["lower"],
@@ -23,7 +24,21 @@ def run(cfg: dict):
             tdm_poly=t.get("tdm_poly"),
             band_strength=t.get("band_strength", {}),
         )
-        rows += compute_lines(mol, spec)
+        if method == "B":
+            rows += compute_lines(mol, spec)
+        elif method in ("A", "duo"):
+            from .duo import compute_lines_duo
+            dcfg = cfg.get("duo", {})
+            atoms = dcfg.get("atoms") or cfg["molecule"].get("atoms")
+            if not atoms:
+                raise ValueError("method A needs [duo] atoms = [\"N-14\", \"N-14\"]")
+            rows += compute_lines_duo(mol, spec, atoms=atoms,
+                                      executable=dcfg.get("executable"),
+                                      workdir=dcfg.get("workdir"),
+                                      npoints=dcfg.get("npoints", 501),
+                                      coupling_degree=dcfg.get("coupling_degree", 2))
+        else:
+            raise ValueError(f"unknown method {method!r} (use 'B' or 'A')")
     add_intensities(rows, mode=sim.get("mode", "emission"),
                     T_rot=sim.get("T_rot", 300.0), T_vib=sim.get("T_vib"),
                     units=sim.get("units", "energy"),
@@ -59,10 +74,12 @@ def main(argv=None):
     ap.add_argument("--lines", help="write line list CSV")
     ap.add_argument("--spectrum", help="write synthetic spectrum CSV")
     ap.add_argument("--plot", help="write PNG plot")
+    ap.add_argument("--method", choices=["A", "B"], help="override [simulation] method "
+                    "(B: effective Hamiltonian, A: Duo)")
     a = ap.parse_args(argv)
     with open(a.input, "rb") as fh:
         cfg = tomllib.load(fh)
-    mol, rows, (x, y, axis) = run(cfg)
+    mol, rows, (x, y, axis) = run(cfg, a.method)
     print(f"{len(rows)} lines computed for {mol.name}")
     if a.lines:
         write_lines(rows, a.lines)

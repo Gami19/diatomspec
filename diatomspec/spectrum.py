@@ -176,7 +176,7 @@ def synthesize(rows: list[dict], axis: str = "wavelength_air", lo: float | None 
 LINE_COLUMNS = ["upper", "v_u", "J_u", "p_u", "ef_u", "F_u", "idx_u", "Omega_u", "N_u",
                 "lower", "v_l", "J_l", "p_l", "ef_l", "F_l", "idx_l", "Omega_l", "N_l",
                 "branch", "label", "wavenumber", "lambda_vac_nm", "lambda_air_nm",
-                "E_u", "E_l", "S_rot", "fcf", "R2", "g_ns_u", "intensity"]
+                "E_u", "E_l", "S_rot", "fcf", "R2", "A_einstein", "g_ns_u", "intensity"]
 
 
 def write_lines(rows: list[dict], path: str) -> None:

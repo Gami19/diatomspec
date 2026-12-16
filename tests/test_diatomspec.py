@@ -122,7 +122,7 @@ class TestVibration(unittest.TestCase):
         B = self.mol.states["B"]
         bf = band_factors(B, B, self.mol.reduced_mass, 5, 5)
         np.testing.assert_allclose(bf.fcf, np.eye(6), atol=1e-8)
-        G = [B.G(v) for v in range(6)]
+        G = [B.G_pot(v) for v in range(6)]   # potential built from per-level T, B
         np.testing.assert_allclose(bf.E_upper, G, atol=1.0)
 
     def test_n2_sps_fcf(self):

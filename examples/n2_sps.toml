@@ -5,8 +5,9 @@
 #                     Table 2 "This work" (PGOPHER Hamiltonian; arXiv:1905.02528).
 #                     Their origins are relative to A3Sigma_u+ (v=0); here they are
 #                     shifted so that B(v=0) sits at Te + G(0) of Huber & Herzberg.
-#   B3Pi_g, equilibrium (used for the RKR potential / FCFs and v >= 10):
-#                     Huber & Herzberg (1979), via NIST Chemistry WebBook.
+#   B3Pi_g, equilibrium: Huber & Herzberg (1979), via NIST Chemistry WebBook; used
+#                     for v >= 10 only. The RKR potential (FCFs, method A) is built
+#                     from polynomial fits to the per-level T and B above.
 #   C3Pi_u          : Huber & Herzberg (1979), via NIST Chemistry WebBook:
 #                     Te, we, wexe, weye (+2.08833), weze (-0.5350), Be, alpha_e and
 #                     the higher alpha terms (-0.00228, +0.000733, -0.00015 in (v+1/2)^2..4),
@@ -233,6 +234,7 @@ B = 1.740338
 B = 1.699785
 
 [simulation]
+method = "B"         # "B": effective Hamiltonian | "A": Duo
 mode  = "emission"   # "emission" | "absorption"
 units = "energy"     # emission: "energy" (nu^4) | "photons" (nu^3)
 T_rot = 350.0        # K
@@ -254,3 +256,11 @@ range   = [290.0, 410.0]
 step    = 0.002
 profile = "gaussian"         # "gaussian" | "lorentzian" | "voigt"
 fwhm    = 0.10               # in axis units
+
+# Method A (Duo): python -m diatomspec FILE --method A
+# The Duo executable is taken from `executable` below, $DUO_EXE, or PATH.
+[duo]
+atoms = ["N-14", "N-14"]
+# executable = "path/to/duo.exe"
+# npoints = 501           # Duo integration grid
+# coupling_degree = 2     # max degree of the fitted coupling curves in r
