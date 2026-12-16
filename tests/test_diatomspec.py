@@ -137,15 +137,26 @@ class TestAirAndExample(unittest.TestCase):
         self.assertAlmostEqual(float(air_to_vac(337.13)), 337.2266, places=3)
         self.assertAlmostEqual(float(vac_to_air(air_to_vac(500.0))), 500.0, places=9)
 
-    def test_n2_example_0_0_peak(self):
-        with open(EXAMPLE, "rb") as fh:
+    def _peak(self, name, band, lo, hi, fwhm=None):
+        with open(EXAMPLE.parent / name, "rb") as fh:
             cfg = tomllib.load(fh)
         t = cfg["simulation"]["transitions"][0]
-        t["v_upper"], t["v_lower"], t["Jmax"] = [0], [0], 40
-        cfg["simulation"]["spectrum"]["range"] = [330.0, 340.0]
+        t["v_upper"], t["v_lower"], t["Jmax"] = [band[0]], [band[1]], 40
+        cfg["simulation"]["spectrum"]["range"] = [lo, hi]
+        if fwhm:
+            cfg["simulation"]["spectrum"]["fwhm"] = fwhm
         _, rows, (x, y, _) = cli.run(cfg)
-        self.assertAlmostEqual(x[np.argmax(y)], 337.13, delta=0.1)
+        return x[np.argmax(y)]
 
+    def test_literature_band_heads(self):
+        # (file, band, literature head in air / nm)
+        cases = [("n2_sps.toml", (0, 0), 337.13),
+                 ("n2p_fns.toml", (0, 0), 391.44),
+                 ("n2_fps.toml", (2, 0), 775.3)]
+        for name, band, head in cases:
+            with self.subTest(name=name):
+                self.assertAlmostEqual(self._peak(name, band, head - 6, head + 2),
+                                       head, delta=0.1)
 
 if __name__ == "__main__":
     unittest.main()

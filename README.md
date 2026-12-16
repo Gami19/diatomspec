@@ -65,9 +65,35 @@ range = [290.0, 410.0]
 fwhm = 0.10
 ```
 
-実際に動く例は [examples/n2_sps.toml](examples/n2_sps.toml) です。
+## 同梱の入力例（文献値）
 
-> **注意**: 例に入れた N₂ の微細構造定数（A, λ, γ, o, p, q）は**コード動作確認用の概略値**です。振動・回転の平衡定数は Huber & Herzberg (1979) に基づいていますが、定量的に使う場合は、信頼できる文献値（v ごとの値）に差し替えてください。
+| ファイル | 系 | 定数の出典 |
+|---|---|---|
+| [examples/n2_sps.toml](examples/n2_sps.toml) | N₂ 第 2 正帯 C³Πᵤ → B³Πg | B: Western et al. (2018) の v ごとの全定数（v = 0–9）。C: Huber & Herzberg（NIST WebBook 経由）、A = 39.2（Budó） |
+| [examples/n2_fps.toml](examples/n2_fps.toml) | N₂ 第 1 正帯 B³Πg → A³Σᵤ⁺ | A（v = 0–8）、B（v = 0–9）: Western et al. (2018) の v ごとの全定数 |
+| [examples/n2p_fns.toml](examples/n2p_fns.toml) | N₂⁺ 第 1 負帯 B²Σᵤ⁺ → X²Σg⁺ | Huber & Herzberg（NIST WebBook 経由）、γ: Colbourn & Douglas (1977) |
+
+- Western, Carter-Blatchford, Crozet, Ross, Morville, Tokaryk, "The spectrum of N₂ from 4,500 to 15,700 cm⁻¹ revisited with PGOPHER", JQSRT 219 (2018), Tables 1–2（arXiv:1905.02528）
+- K. P. Huber and G. Herzberg, *Constants of Diatomic Molecules* (1979)（NIST Chemistry WebBook）
+
+各ファイルの冒頭に、値の出典と換算方法（エネルギー原点の合わせ方など）を書いてあります。
+
+> **注意（C³Πᵤ）**: Roux, Michaud & Vervloet, J. Mol. Spectrosc. 158, 270 (1993) の C³Πᵤ の v ごとの定数（λ, γ, o, p, q）は入手できなかったため、0 にしてあります。De も H&H に記載がないため、Kratzer の式による推定値を使っています。論文を入手したら `[states.C.levels.v]` に書き加えてください。
+>
+> **注意（FPS）**: B–A の電子遷移モーメントは r に強く依存します。既定の「モーメント一定（FCF のみ）」ではバンド間の強度比が定量的になりません。`tdm_poly` または `band_strength` で与えてください。
+
+### 文献のバンドヘッドとの比較（FWHM 0.10 nm の合成スペクトルのピーク位置、空気波長 nm）
+
+| 系 | バンド | 計算 | 文献 |
+|---|---|---|---|
+| SPS | 0-0 / 0-1 / 0-2 / 1-0 / 2-0 | 337.08 / 357.63 / 380.42 / 315.86 / 297.63 | 337.13 / 357.69 / 380.49 / 315.93 / 297.68 |
+| FPS | 2-0 / 3-1 / 4-2 | 775.32 / 762.62 / 750.42 | 775.3 / 762.6 / 750.4 |
+| FNS | 0-0 / 0-1 / 1-0 / 0-2 | 391.40 / 427.78 / 358.20 / 470.90 | 391.44 / 427.81 / 358.21 / 470.92 |
+
+SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれているのは、C³Πᵤ の微細構造定数が 0 であることと、H&H の T 値の原点の定義の違いによると考えられます。
+
+![N2 first positive system](docs/n2_fps.png)
+![N2+ first negative system](docs/n2p_fns.png)
 
 ## 規約
 
@@ -87,7 +113,7 @@ fwhm = 0.10
 - 乱数の定数を与えたときに [H, σ_v] = 0 となること（Σ±, Π, Δ、S = 1/2 〜 2）
 - ¹Σ–¹Σ と ¹Π–¹Σ の HLF、³Π–³Π の和則、パリティ選択則
 - RKR + DVR で G(v) が再現されること、同じ状態どうしの FCF が単位行列になること、N₂ SPS の FCF が文献の目安（0-0 ≈ 0.45 など）に合うこと
-- N₂ SPS 0-0 バンドのピークが文献のバンドヘッド 337.13 nm から ±0.1 nm 以内にあること
+- SPS 0-0、FNS 0-0、FPS 2-0 のピークが文献のバンドヘッドから ±0.1 nm 以内にあること
 
 ## 現状の制限
 
