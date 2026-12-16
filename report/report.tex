@@ -1,0 +1,215 @@
+\documentclass[a4paper,twocolumn,10pt]{ltjsarticle}
+\usepackage[top=20mm,bottom=22mm,left=16mm,right=16mm,columnsep=7mm]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,array}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\wn}{\ensuremath{\mathrm{cm^{-1}}}}
+\newcommand{\Nt}{N$_2$}
+\newcommand{\Ntp}{N$_2^+$}
+\title{\textbf{diatomspec：分光定数から二原子分子スペクトルを計算する\\有効ハミルトニアン法と Duo 変分法の統合実装}}
+\author{diatomspec contributors\\{\small\url{https://github.com/keipero/diatomspec}}}
+\date{2026年12月}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+分光定数（$T_v, B_v, D_v, A, \lambda, \gamma, o, p, q$ など）を入力として二原子分子の電子遷移スペクトルを計算する Python パッケージ diatomspec を開発した．
+二つの計算方式を同一の入力から切り替えられる．
+方式Bは Hund の場合 (a) 基底による有効ハミルトニアンを $J$ ごとに対角化し，振動部分は RKR ポテンシャルと sinc-DVR から Franck--Condon 因子を求める．
+方式Aは同じ定数からポテンシャル曲線と結合曲線を構成して Duo の入力を生成し，変分計算で得た線リストを取り込む．
+さらに，Duo を順計算器とする Levenberg--Marquardt 法で曲線を補正し，Duo の準位を方式Bの項値に一致させる機能を実装した．
+\Nt{} 第二正帯（SPS），第一正帯（FPS），\Ntp{} 第一負帯（FNS）で検証した結果，方式Bのバンドヘッドは文献値と 0.1~nm 以内で一致し，方式A・B間の準位差は補正後 0.1~\wn{} rms（333 準位）となった．
+計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
+\end{abstract}
+\vspace{1em}
+\end{@twocolumnfalse}
+]
+
+\section{はじめに}
+二原子分子の発光・吸収スペクトルの合成は，プラズマ診断（回転・振動温度の決定）や大気・天体分光で広く必要とされる．
+計算手法は大きく二つに分かれる．
+一つは PGOPHER\cite{pgopher} に代表される有効ハミルトニアン法で，文献の分光定数をそのまま使えるため実験値の再現性が高い．
+もう一つは Duo\cite{duo} のようにポテンシャル曲線と結合曲線から核運動のシュレーディンガー方程式を変分的に解く方法で，高い振動準位や $J$ 依存の遷移強度まで一貫して扱える．
+
+本研究では，分光定数という共通の入力から両方式を実行できるパッケージを構築した．
+方式Bは独立した実装，方式Aは Duo 実行ファイルを外部ソルバとして呼ぶ．
+両者を同じ入力で比較できることは，入力定数の符号規約の検証や，有効ハミルトニアンの打ち切り誤差の評価に役立つ．
+
+\section{方式B：有効ハミルトニアン}
+\subsection{回転・微細構造}
+各電子状態 $|\Lambda S\rangle$，振動準位 $v$ について，符号付き基底 $|\Lambda_s,\Sigma,\Omega;J\rangle$（$\Lambda_s=\pm\Lambda$）上で
+\begin{align}
+H &= T_v + B_v\mathbf{N}^2 - D_v\mathbf{N}^4 + H_v\mathbf{N}^6
+   + A_v L_zS_z \nonumber\\
+  &\quad + \tfrac{2}{3}\lambda_v(3S_z^2-\mathbf{S}^2) + \gamma_v\,\mathbf{N}\!\cdot\!\mathbf{S}
+   + H_{\Lambda} \label{eq:H}
+\end{align}
+を組む．$\mathbf{N}=\mathbf{J}-\mathbf{L}-\mathbf{S}$ であり，分子固定系の $J_\pm$ は $\Omega$ を下げる（異常交換関係）．
+$A_D, \lambda_D, \gamma_D$ などの遠心力補正は $\tfrac12[\mathbf{N}^2,\,\cdot\,]_+$ で加える．
+$\Lambda$ 型二重項 $H_\Lambda$ は Brown--Merer 形式\cite{brownmerer}
+\begin{align}
+H_\Lambda &= \tfrac{o+p+q}{2}\,(S_+^2e^{-2i\phi}+\mathrm{h.c.})
+ - \tfrac{p+2q}{2}\,(J_+S_+e^{-2i\phi}+\mathrm{h.c.}) \nonumber\\
+ &\quad + \tfrac{q}{2}\,(J_+^2e^{-2i\phi}+\mathrm{h.c.})
+\end{align}
+を用いた．
+鏡映 $\sigma_v|\Lambda,\Sigma,\Omega\rangle=(-1)^{J-S+s}|-\Lambda,-\Sigma,-\Omega\rangle$ により $\pm$ パリティのブロックに分けて対角化し，e/f ラベルは $(-1)^{J-1/2}$ または $(-1)^J$ との比較で付ける．
+$^2\Pi$ では Hill--Van Vleck の解析解\cite{hvv}と $10^{-10}$~\wn{} 以下で一致した（$J=1000.5$ まで）．
+
+\subsection{振動部分と遷移強度}
+$v$ ごとの $T_v, B_v$ が 3 準位以上あれば多項式でフィットし，それを第一次 RKR\cite{rees}に用いて回転点を求める．
+最小点付近では $v<0$ の点も補い，内壁は指数関数，外側は Morse 型で延長する．
+ポテンシャルを Colbert--Miller の sinc-DVR\cite{dvr}で解いて振動波動関数を得て，Franck--Condon 因子と（必要なら $r$ 依存の）遷移モーメント積分 $R_{v'v''}$ を求める．
+
+回転線強度は
+\begin{equation}
+S = (2J'+1)(2J''+1)\Bigl|\sum c'c''(-1)^{J'-\Omega'}
+\begin{pmatrix}J'&1&J''\\-\Omega'&q&\Omega''\end{pmatrix}\mu_q\Bigr|^2
+\end{equation}
+で計算する．3j 記号は Racah の式を有理数演算で評価する（Duo 由来，MIT ライセンス）．
+発光強度は $g_\mathrm{ns}\,e^{-E_\mathrm{rot}/kT_\mathrm{rot}}N_v\,\nu^4 S R^2$ とし，等核分子の核スピン重み（$^{14}$\Nt{} で s:a = 6:3），Gauss/Lorentz/Voigt 線形，Morton の空気屈折率\cite{morton}を扱う．
+$^3\Pi$--$^3\Pi$ の回転線強度の和則は $10^{-15}$ の相対精度で成り立つ．
+
+\section{方式A：Duo 連携}
+\subsection{入力の生成}
+同じ \texttt{ElectronicState} から Duo の入力を作る（表\ref{tab:map}）．
+ポテンシャルは方式Bと同じ RKR を 400 点の格子で与える．
+Duo 内部の格子と同じ点にすると 3 次スプラインが失敗するため，それより広く粗い格子にしている．
+結合定数 $X_v$（$A,\lambda,\gamma,o,p,q$）は $X(r)=\sum_k a_k(r-r_e)^k$ とし，振動期待値 $\langle v|X|v\rangle$ が $X_v$ に一致するよう最小二乗で係数を決める．
+Duo の出力（ExoMol 形式の \texttt{.states}/\texttt{.trans}）は Einstein 係数から $S\propto A(2J'+1)/\nu^3$ に戻し，方式Bと同じ強度・線形処理に渡す．
+
+\begin{table}[t]
+\centering\small
+\caption{分光定数から Duo 入力への対応．}\label{tab:map}
+\begin{tabular}{>{\raggedright}p{0.24\linewidth}p{0.64\linewidth}}
+\toprule
+定数 & Duo の項目 \\ \midrule
+$T_v,B_v$ & \texttt{poten}（RKR，\texttt{type grid}） \\
+$A$ & \texttt{spin-orbit}，対角要素 $A\Lambda\Sigma$ \\
+$\lambda$ & \texttt{spin-spin}，$f_\mathrm{SS}=\tfrac23\lambda$ \\
+$\gamma$ & \texttt{spin-rot} \\
+$o,p,q$ & \texttt{lambda-opq}$=o+p+q$，\texttt{lambda-p2q}$=p+2q$，\texttt{lambda-q}$=q$ \\
+TDM & \texttt{dipole}（定数または多項式） \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{ゼロ点の較正}
+Duo は自身の格子で零点エネルギーを計算するため，DVR で置いた $T_0$ との間に 0.1--2~\wn{} のずれが生じる．
+既定では 1 回目の計算で両状態の最低準位を比べ，上の状態のポテンシャルを $\delta$ だけ移して再計算する．
+この較正で $v=0$ のバンドは方式Bと 0.05~\wn{} 以内で一致するが，$v>0$ には RKR 由来の振動エネルギー誤差が残る（FPS 2-0 で 0.29~\wn{}）．
+
+\subsection{曲線の補正}
+そこで，Duo の準位が方式Bの項値を再現するように曲線を補正する機能を加えた．
+補正項は局在した加算ポテンシャル
+\begin{equation}
+\Delta U(r)=\sum_{k} c_k y^k\exp\!\left[-\left(\frac{y}{1.5w}\right)^4\right],\quad y=r-r_e
+\end{equation}
+（$w$ は使う最高準位の古典回転点の半幅）と，回転運動エネルギーに $1+\alpha(r)$ を掛ける Born--Oppenheimer 補正 $\alpha(r)=\sum_k a_k y^k$（Duo の \texttt{bob-rot}）である．
+減衰因子により，フィットに使わない内壁や解離域は変えない．
+データは要求したすべての $v$ と $J=J_\mathrm{min},J_\mathrm{min}+5,\dots$ の全微細構造成分で，下の状態の最低準位を共通の原点にとる．
+ヤコビアンは Duo の有限差分で求め，Levenberg--Marquardt 法で解く．
+Duo 組み込みの FITTING を用いないのは，格子で与えたポテンシャルの全点を変数にすると不定性が大きく，また入力の解析関数形を保ちたいためである．
+
+\section{検証}
+\subsection{文献値との比較（方式B）}
+入力定数は，\Nt{} の B$^3\Pi_g$ と A$^3\Sigma_u^+$ を Western ら\cite{western}の準位ごとの値，C$^3\Pi_u$ と \Ntp{} を Huber--Herzberg\cite{hh}から取った．
+C 状態の $A=39.2$~\wn{} は Budó による値である．
+図\ref{fig:spectra}に 3 系の合成スペクトルを示す．
+バンドヘッドの計算値は SPS 0-0 で 337.08~nm（文献 337.13），FPS 2-0 で 775.32~nm（775.3），FNS 0-0 で 391.40~nm（391.44）であり，いずれも 0.1~nm 以内で一致した．
+SPS が系統的に 0.05~nm 短いのは，C 状態の $\lambda,\gamma,o,p,q$ を 0 としたためと考えられる．
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{fig/spectra.pdf}
+\caption{方式Bによる合成発光スペクトル（$T_\mathrm{rot}=T_\mathrm{vib}$ は各入力ファイルの既定値）．上から \Nt{} SPS，FPS，\Ntp{} FNS．}
+\label{fig:spectra}
+\end{figure*}
+
+\subsection{方式Aと方式Bの比較}
+低い $J$ の B$^3\Pi_g$ 準位は 0.001~\wn{} 以内で一致し，e/f の順序も一致した．
+これは表\ref{tab:map}の符号規約が正しいことを示す．
+バンド強度比は 0.1\% 以内で一致した．
+
+図\ref{fig:fps20}に FPS 2-0 のヘッド付近を示す．
+較正のみではスペクトル全体が 0.28~\wn{} ずれるが，補正後は 0.02~\wn{} に縮んだ．
+図\ref{fig:refine}は補正前後の準位残差である．
+B$^3\Pi_g$ $v=0$--3 と A$^3\Sigma_u^+$ $v=0$--2，$J\le40$ の 333 準位に 11 個のパラメータをフィットし，rms は 1.31 から 0.098~\wn{} になった（約 25 秒）．
+残差は B 状態の高い $J$ に集中する．
+これは方式Aに渡していない $A_D$（$J=40$ で約 0.7~\wn{} 相当）が主因である．
+SPS 0-1 でも rms 0.93 から 0.082~\wn{} になり，スペクトルのずれは 0.31 から 0.04~\wn{} に減った．
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/fps20.pdf}
+\caption{\Nt{} FPS 2-0 ヘッド付近（FWHM 0.01~nm）．下の 2 本は方式Bとの差．}
+\label{fig:fps20}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/refine.pdf}
+\caption{曲線補正前後の準位残差（Duo $-$ 方式B）．\Nt{} B$^3\Pi_g$ $v=0$--3，A$^3\Sigma_u^+$ $v=0$--2．}
+\label{fig:refine}
+\end{figure}
+
+\section{計算可能な範囲と限界}
+表\ref{tab:limits}に実測した計算範囲をまとめる．
+計算時間は Windows 11 上の Python 3.14 による．
+
+\begin{table}[t]
+\centering\small
+\caption{計算可能な範囲（実測）．}\label{tab:limits}
+\begin{tabular}{>{\raggedright}p{0.36\linewidth}p{0.52\linewidth}}
+\toprule
+項目 & 結果 \\ \midrule
+$J$ の上限（方式B） & $J=1000.5$ で $^2\Pi$ の誤差 $2\times10^{-10}$~\wn{}．$^3\Pi$--$^3\Pi$，$J\le300$ で 1.0~s，16{,}168 本 \\
+多重度・$\Lambda$ & 制限なし．$\Lambda=3,S=3$（基底 14 次元）で $J\le50$ が 0.05~s \\
+バンド全体 & SPS $v'\le4$，$v''\le9$，$J\le60$：方式B 4.2~s（16 万本），方式A 19~s \\
+曲線補正 & FPS 333 準位で 25~s \\
+振動準位 & RKR は $G(v)$ が単調な範囲のみ．H\&H 定数で C 状態は $v\lesssim9$，B 状態は $v\lesssim50$ \\ \bottomrule
+\end{tabular}
+\end{table}
+
+方式Bの数値的な上限は事実上なく，入力定数の有効範囲が制約になる．
+主な限界は次のとおりである．
+
+\begin{enumerate}
+\item \textbf{状態間の摂動を扱わない．}
+各電子状態・各 $v$ を独立に対角化するため，\Nt{} B$^3\Pi_g$ と W$^3\Delta_u$，B$'^3\Sigma_u^-$ の間のような局所摂動は，入力の $T_v,B_v$ に繰り込まれた分しか再現されない．
+方式Aも現状は一つの遷移の 2 状態のみを Duo に渡す．
+\item \textbf{定数の外挿．}
+Dunham 型の展開は測定範囲の外で破綻しやすい．
+C$^3\Pi_u$ では $\omega_ez_e<0$ のため $v\approx10$ で $G'(v)\le0$ となり，RKR が作れない．
+また C 状態 $v\ge5$ の前期解離による線幅や強度低下は含まない．
+\item \textbf{方式Aに渡さない項．}
+$A_D,\lambda_D,\gamma_D,p_D,q_D$ と $H_v$ は渡していない．
+方式Aの遠心力歪みはポテンシャルの形から決まるため，入力の $D_v$ とは高い $J$ で差が出る（C 状態 $J=20$ で約 0.4~\wn{}）．曲線補正の \texttt{bob-rot} で一部は吸収できる．
+\item \textbf{方式Aの高 $J$ 欠落．}
+現在生成する Duo 入力では，振動基底とエネルギー窓の設定により，$J_\mathrm{max}=150$ のとき SPS 0-0 で $J\gtrsim80$，0-9 で $J\gtrsim30$ の線が欠ける．$J_\mathrm{max}=60$ でも全体の約 1.6\% が欠ける．
+\item \textbf{物理モデルの範囲．}
+電気双極子の一光子遷移のみで，超微細構造，Zeeman・Stark 効果，圧力シフトは含まない．
+非平衡分布は $T_\mathrm{rot}$，$T_\mathrm{vib}$ または $v$ ごとの分布で与える．
+三原子以上の分子は対象外である．
+\item \textbf{Duo 本体．}
+同梱しておらず，配布されているビルド済み実行ファイル（\texttt{duo-win-220626.exe}）で検証した．
+\end{enumerate}
+
+\section{まとめ}
+分光定数から二原子分子スペクトルを計算する diatomspec を開発した．
+有効ハミルトニアンによる方式Bは文献のバンドヘッドを 0.1~nm 以内で再現し，Duo を用いる方式Aは補正後に方式Bの準位を 0.1~\wn{} rms で再現する．
+二方式を同じ入力で比較できるため，符号規約や打ち切り誤差の検証に使える．
+今後の課題は，状態間の摂動行列要素の導入，方式Aへの多状態入力と D 項の受け渡し，Duo 入力の基底設定の自動調整である．
+
+\begin{thebibliography}{99}\small
+\bibitem{pgopher} C. M. Western, J. Quant. Spectrosc. Radiat. Transf. \textbf{186}, 221 (2017).
+\bibitem{duo} S. N. Yurchenko, L. Lodi, J. Tennyson, A. V. Stolyarov, Comput. Phys. Commun. \textbf{202}, 262 (2016).
+\bibitem{brownmerer} J. M. Brown, A. J. Merer, J. Mol. Spectrosc. \textbf{74}, 488 (1979).
+\bibitem{hvv} E. L. Hill, J. H. Van Vleck, Phys. Rev. \textbf{32}, 250 (1928).
+\bibitem{rees} A. L. G. Rees, Proc. Phys. Soc. \textbf{59}, 998 (1947).
+\bibitem{dvr} D. T. Colbert, W. H. Miller, J. Chem. Phys. \textbf{96}, 1982 (1992).
+\bibitem{morton} D. C. Morton, Astrophys. J. Suppl. Ser. \textbf{130}, 403 (2000).
+\bibitem{western} C. M. Western \textit{et al.}, J. Quant. Spectrosc. Radiat. Transf. \textbf{219} (2018).
+\bibitem{hh} K. P. Huber, G. Herzberg, \textit{Constants of Diatomic Molecules} (Van Nostrand Reinhold, 1979).
+\end{thebibliography}
+\end{document}

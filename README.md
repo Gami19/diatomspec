@@ -97,6 +97,10 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 ![N2 first positive system](docs/n2_fps.png)
 ![N2+ first negative system](docs/n2p_fns.png)
 
+## 報告書
+
+手法・検証・計算可能な範囲と限界をまとめた二段組の報告書：[report/report.pdf](report/report.pdf)（ソースは `report/report.tex`、図は `report/make_figures.py` で再生成）。
+
 ## 方式A（Duo 連携）
 
 ```powershell

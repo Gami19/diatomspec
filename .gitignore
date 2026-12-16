@@ -6,3 +6,7 @@ build/
 dist/
 .venv/
 env*/
+report/*.aux
+report/*.log
+report/*.out
+report/build.log
