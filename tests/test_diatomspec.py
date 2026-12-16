@@ -1,0 +1,151 @@
+import math
+import pathlib
+import tomllib
+import unittest
+
+import numpy as np
+
+from diatomspec.model import ElectronicState, molecule_from_dict
+from diatomspec.hamiltonian import solve_J, solve_level, hamiltonian, sigma_v_matrix
+from diatomspec.transitions import determine_eta, rotational_lines
+from diatomspec.vibration import band_factors
+from diatomspec.spectrum import vac_to_air, air_to_vac
+from diatomspec import cli
+
+EXAMPLE = pathlib.Path(__file__).resolve().parents[1] / "examples" / "n2_sps.toml"
+ALL_KEYS = ["T", "B", "D", "H", "A", "A_D", "lambda", "lambda_D", "gamma",
+            "gamma_D", "o", "p", "q", "p_D", "q_D"]
+
+
+def state(name, L, S, refl="+", **c):
+    c.setdefault("T", 0.0)
+    return ElectronicState(name, L, S, reflection=refl, levels={0: c})
+
+
+class TestEnergies(unittest.TestCase):
+    def test_2pi_hill_van_vleck(self):
+        for A in (-7.5, 30.0):
+            s = state("X", 1, 0.5, B=1.3, A=A)
+            Y = A / 1.3
+            for J in (1.5, 2.5, 10.5):
+                _, lv = solve_J(s, 0, s.constants(0), J)
+                for p in (1, -1):
+                    E = sorted(l.energy for l in lv if l.parity == p)
+                    x = J + 0.5
+                    r = 0.5 * math.sqrt(4 * x * x + Y * (Y - 4))
+                    ref = [1.3 * (x * x - 1 - r), 1.3 * (x * x - 1 + r)]
+                    np.testing.assert_allclose(E, ref, atol=1e-9)
+
+    def test_2sigma_spin_rotation(self):
+        B, g = 1.9, 0.03
+        s = state("X", 0, 0.5, B=B, gamma=g)
+        for N in (1, 5, 20):
+            J = N + 0.5
+            _, lv = solve_J(s, 0, s.constants(0), J)
+            E = sorted(l.energy for l in lv)
+            F1 = B * N * (N + 1) + g * N / 2
+            F2 = B * (N + 1) * (N + 2) - g * (N + 2) / 2   # J = N+1 - 1/2
+            self.assertTrue(any(abs(e - F1) < 1e-9 for e in E))
+            self.assertTrue(any(abs(e - F2) < 1e-9 for e in E))
+
+    def test_1pi_lambda_doubling_sign(self):
+        s = state("P", 1, 0, B=1.0, q=0.01)
+        for J in (1, 3, 7):
+            _, lv = solve_J(s, 0, s.constants(0), J)
+            d = {l.ef: l.energy for l in lv}
+            self.assertAlmostEqual(d["e"] - d["f"], 0.01 * J * (J + 1), places=10)
+
+    def test_hamiltonian_commutes_with_sigma_v(self):
+        rng = np.random.default_rng(1)
+        for L, S, refl in [(1, 1, "+"), (1, 0.5, "+"), (0, 1, "-"), (0, 1.5, "+"),
+                           (2, 1, "+"), (1, 2, "+")]:
+            s = state("Z", L, S, refl, **{k: rng.normal() for k in ALL_KEYS})
+            for J in (L + S, L + S + 4):
+                bas, H, _ = hamiltonian(s, s.constants(0), J)
+                P = sigma_v_matrix(s, J, bas)
+                self.assertLess(np.abs(H @ P - P @ H).max(), 1e-8)
+
+    def test_level_count(self):
+        s = state("C", 1, 1, B=1.8, A=39.0, o=0.6, p=0.007, q=0.0002)
+        lv = solve_level(s, 0, 5)
+        counts = {J: len(v[1]) for J, v in lv.items()}
+        self.assertEqual(counts, {0.0: 2, 1.0: 4, 2.0: 6, 3.0: 6, 4.0: 6, 5.0: 6})
+
+
+class TestLineStrengths(unittest.TestCase):
+    def _lines(self, up, lo, Jmax=12):
+        eta = determine_eta(up, lo)
+        return rotational_lines(up, lo, solve_level(up, 0, Jmax),
+                                solve_level(lo, 0, Jmax + 1), eta)
+
+    def test_sigma_sigma(self):
+        up = state("A", 0, 0, B=1.0, T=1e4)
+        lo = state("X", 0, 0, B=1.1)
+        for ln in self._lines(up, lo):
+            Jl = ln.lower.J
+            ref = {"R": Jl + 1, "P": Jl}[ln.branch]
+            self.assertAlmostEqual(ln.S_rot, ref, places=10)
+
+    def test_pi_sigma_perpendicular(self):
+        up = state("A", 1, 0, B=1.0, T=1e4, q=0.001)
+        lo = state("X", 0, 0, B=1.1)
+        S = {}
+        for ln in self._lines(up, lo):
+            k = (ln.branch, ln.lower.J)
+            S[k] = S.get(k, 0.0) + ln.S_rot
+        for J in range(2, 10):          # 2 x standard HL normalisation
+            self.assertAlmostEqual(S[("R", J)], J + 2, places=9)
+            self.assertAlmostEqual(S[("Q", J)], 2 * J + 1, places=9)
+            self.assertAlmostEqual(S[("P", J)], J - 1, places=9)
+
+    def test_sum_rule_triplet_pi(self):
+        up = state("C", 1, 1, B=1.8, T=3e4, A=39.0, o=0.6, p=0.007, q=2e-4)
+        lo = state("B", 1, 1, B=1.6, A=42.0, o=0.7, p=0.004, q=-1e-4)
+        lines = self._lines(up, lo, Jmax=10)
+        tot = {}
+        for ln in lines:
+            key = (ln.upper.J, ln.upper.parity, ln.upper.idx)
+            tot[key] = tot.get(key, 0.0) + ln.S_rot
+        for (J, p, i), s in tot.items():
+            if J <= 9:    # all lower J'' = J-1..J+1 available
+                self.assertAlmostEqual(s, 2 * J + 1, places=8)
+        for ln in lines:
+            self.assertNotEqual(ln.upper.parity, ln.lower.parity)
+
+
+class TestVibration(unittest.TestCase):
+    def setUp(self):
+        with open(EXAMPLE, "rb") as fh:
+            self.mol = molecule_from_dict(tomllib.load(fh))
+
+    def test_self_overlap_identity(self):
+        B = self.mol.states["B"]
+        bf = band_factors(B, B, self.mol.reduced_mass, 5, 5)
+        np.testing.assert_allclose(bf.fcf, np.eye(6), atol=1e-8)
+        G = [B.G(v) for v in range(6)]
+        np.testing.assert_allclose(bf.E_upper, G, atol=1.0)
+
+    def test_n2_sps_fcf(self):
+        C, B = self.mol.states["C"], self.mol.states["B"]
+        bf = band_factors(C, B, self.mol.reduced_mass, 2, 4)
+        # Literature FCFs of N2 SPS are ~0.45, 0.33, 0.15 for 0-0, 0-1, 0-2
+        np.testing.assert_allclose(bf.fcf[0, :3], [0.45, 0.33, 0.146], atol=0.02)
+
+
+class TestAirAndExample(unittest.TestCase):
+    def test_air_vacuum(self):
+        self.assertAlmostEqual(float(air_to_vac(337.13)), 337.2266, places=3)
+        self.assertAlmostEqual(float(vac_to_air(air_to_vac(500.0))), 500.0, places=9)
+
+    def test_n2_example_0_0_peak(self):
+        with open(EXAMPLE, "rb") as fh:
+            cfg = tomllib.load(fh)
+        t = cfg["simulation"]["transitions"][0]
+        t["v_upper"], t["v_lower"], t["Jmax"] = [0], [0], 40
+        cfg["simulation"]["spectrum"]["range"] = [330.0, 340.0]
+        _, rows, (x, y, _) = cli.run(cfg)
+        self.assertAlmostEqual(x[np.argmax(y)], 337.13, delta=0.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

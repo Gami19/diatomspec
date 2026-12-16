@@ -1,0 +1,82 @@
+# N2 second positive system  C3Pi_u -> B3Pi_g  (emission)
+#
+# !! Constants are APPROXIMATE values for demonstrating the code. !!
+#   - Vibrational/rotational equilibrium constants: after Huber & Herzberg (1979).
+#   - Fine-structure constants (A, lambda, gamma, o, p, q): rough magnitudes only.
+# Replace them with values from the literature you trust (e.g. Roux et al.,
+# Laux & Kruger 1992) or with per-level values under [states.X.levels.v].
+
+[molecule]
+name = "14N2 C3Pi_u - B3Pi_g"
+masses_amu = [14.0030740048, 14.0030740048]
+homonuclear = true
+nuclear_spin = 1.0          # 14N: I = 1 (bosons -> s:a = 6:3)
+
+[states.B]
+label = "B3Pi_g"
+Lambda = 1
+S = 1
+gu = "g"
+[states.B.equilibrium]
+Te     = 59619.35
+we     = 1733.39
+wexe   = 14.122
+weye   = -0.0569
+Be     = 1.6374
+alphae = 0.0179
+De     = 5.9e-6
+A      = 42.24     # approx.
+lambda = -0.22     # approx.
+gamma  = -0.003    # approx.
+o      = 0.70      # approx.
+p      = 0.004     # approx.
+q      = -0.0001   # approx.
+
+[states.C]
+label = "C3Pi_u"
+Lambda = 1
+S = 1
+gu = "u"
+[states.C.equilibrium]
+Te     = 89136.88
+we     = 2047.17
+wexe   = 28.445
+weye   = 2.0883
+weze   = -0.535
+Be     = 1.8247
+alphae = 0.01868
+gammae = -0.0022
+De     = 6.7e-6
+A      = 39.2      # approx.
+lambda = 0.22      # approx.
+gamma  = -0.004    # approx.
+o      = 0.60      # approx.
+p      = 0.007     # approx.
+q      = 0.0002    # approx.
+
+# Per-level overrides look like this (they win over the expansions above):
+# [states.C.levels.0]
+# A = 39.47
+
+[simulation]
+mode  = "emission"   # "emission" | "absorption"
+units = "energy"     # emission: "energy" (nu^4) | "photons" (nu^3)
+T_rot = 350.0        # K
+T_vib = 3000.0       # K  (or give vib_population = {0 = 1.0, 1 = 0.4, ...})
+Jmax  = 60
+
+[[simulation.transitions]]
+upper = "C"
+lower = "B"
+v_upper = [0, 1, 2, 3]
+v_lower = [0, 1, 2, 3, 4, 5, 6]
+potential = "rkr"      # "rkr" | "morse"
+# tdm_poly = [1.0, -0.5]  # optional mu(r) = sum c_k (r - r_ref)^k (relative)
+# band_strength = { "0-0" = 0.45 }  # optional: override R^2 for given bands
+
+[simulation.spectrum]
+axis    = "wavelength_air"   # "wavelength_air" | "wavelength_vac" | "wavenumber"
+range   = [290.0, 410.0]
+step    = 0.002
+profile = "gaussian"         # "gaussian" | "lorentzian" | "voigt"
+fwhm    = 0.10               # in axis units

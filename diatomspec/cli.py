@@ -1,0 +1,76 @@
+"""Command line: python -m diatomspec input.toml [--lines L.csv] [--spectrum S.csv] [--plot P.png]"""
+
+from __future__ import annotations
+
+import argparse
+import tomllib
+
+from .model import molecule_from_dict
+from .spectrum import (BandSpec, compute_lines, add_intensities, synthesize,
+                       write_lines, write_spectrum)
+
+
+def run(cfg: dict):
+    mol = molecule_from_dict(cfg)
+    sim = cfg.get("simulation", {})
+    rows = []
+    for t in sim.get("transitions", []):
+        spec = BandSpec(
+            upper=t["upper"], lower=t["lower"],
+            v_upper=list(t["v_upper"]), v_lower=list(t["v_lower"]),
+            Jmax=t.get("Jmax", sim.get("Jmax", 60)),
+            potential=t.get("potential", "rkr"),
+            tdm_poly=t.get("tdm_poly"),
+            band_strength=t.get("band_strength", {}),
+        )
+        rows += compute_lines(mol, spec)
+    add_intensities(rows, mode=sim.get("mode", "emission"),
+                    T_rot=sim.get("T_rot", 300.0), T_vib=sim.get("T_vib"),
+                    units=sim.get("units", "energy"),
+                    vib_population=sim.get("vib_population"))
+    sp = sim.get("spectrum", {})
+    rng = sp.get("range", [None, None])
+    axis = sp.get("axis", "wavelength_air")
+    x, y = synthesize(rows, axis=axis, lo=rng[0], hi=rng[1], step=sp.get("step", 0.002),
+                      profile=sp.get("profile", "gaussian"), fwhm=sp.get("fwhm", 0.05),
+                      fwhm_lorentz=sp.get("fwhm_lorentz", 0.0))
+    return mol, rows, (x, y, axis)
+
+
+def plot(x, y, axis, path, title=""):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(10, 4))
+    ax.plot(x, y, lw=0.8)
+    ax.set_xlabel({"wavelength_air": "Wavelength in air (nm)",
+                   "wavelength_vac": "Vacuum wavelength (nm)",
+                   "wavenumber": "Wavenumber (cm$^{-1}$)"}[axis])
+    ax.set_ylabel("Relative intensity")
+    ax.set_title(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Diatomic spectrum from spectroscopic constants")
+    ap.add_argument("input", help="TOML input file")
+    ap.add_argument("--lines", help="write line list CSV")
+    ap.add_argument("--spectrum", help="write synthetic spectrum CSV")
+    ap.add_argument("--plot", help="write PNG plot")
+    a = ap.parse_args(argv)
+    with open(a.input, "rb") as fh:
+        cfg = tomllib.load(fh)
+    mol, rows, (x, y, axis) = run(cfg)
+    print(f"{len(rows)} lines computed for {mol.name}")
+    if a.lines:
+        write_lines(rows, a.lines)
+    if a.spectrum:
+        write_spectrum(x, y, a.spectrum, axis)
+    if a.plot:
+        plot(x, y, axis, a.plot, title=mol.name)
+
+
+if __name__ == "__main__":
+    main()

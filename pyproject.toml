@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diatomspec"
+version = "0.1.0"
+description = "Diatomic molecular spectra from spectroscopic constants (effective Hamiltonian, Hund's case (a) basis)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["numpy", "scipy", "matplotlib"]
+
+[project.scripts]
+diatomspec = "diatomspec.cli:main"
+
+[tool.setuptools]
+packages = ["diatomspec"]

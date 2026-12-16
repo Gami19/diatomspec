@@ -1,0 +1,103 @@
+# diatomspec
+
+分光定数から二原子分子の回転・振動・電子スペクトルを計算する Python パッケージです（プロトタイプ）。
+
+Duo のようにポテンシャル曲線から解き直すのではなく、**有効ハミルトニアン方式**（PGOPHER などと同じ方式）で計算します。各振動準位 v の回転構造は、分光定数から組んだ Hund の場合 (a) 基底の行列を J ごとに対角化して求めます。そのため、入力した定数がそのまま準位に反映されます。
+
+![N2 second positive system](docs/n2_sps.png)
+
+## できること
+
+| 項目 | 内容 |
+|---|---|
+| 対象 | 任意の ²ˢ⁺¹Λ 状態（Σ±, Π, Δ …、一重項〜多重項、整数/半整数 J） |
+| 有効ハミルトニアン | T, B, D, H, A, A_D, λ, λ_D, γ, γ_D, Λ型二重項 o, p, q, p_D, q_D |
+| パリティ | σ_v 固有基底でブロック対角化。e/f と全パリティ ± を厳密に分離 |
+| 定数の入力 | Dunham 型の平衡定数（Te, ωe, ωexe, …, Be, αe, …）と、v ごとの値の両方。v ごとの値が優先 |
+| 線強度 | 固有ベクトルと 3j 記号から計算するので、中間結合（(a)–(b)）の HLF やサテライト枝も自動的に出る |
+| 振動 | 定数から RKR ポテンシャル（または Morse）を作り、sinc-DVR で FCF を計算。μ(r) の多項式も指定可。バンド強度の直接指定も可 |
+| 強度 | 発光（ν⁴ または ν³、T_rot と T_vib の 2 温度、または振動分布を直接指定）、吸収 |
+| 核スピン | 等核分子の s/a 統計重み（ボソン・フェルミオン） |
+| 出力 | 線リスト CSV、合成スペクトル（Gauss / Lorentz / Voigt、空気波長 / 真空波長 / 波数） |
+
+## インストールと実行
+
+```powershell
+pip install numpy scipy matplotlib
+python -m diatomspec examples/n2_sps.toml --lines lines.csv --spectrum spec.csv --plot spec.png
+python examples/plot_n2_sps.py      # docs/n2_sps.png を再生成
+python -m unittest discover -s tests -t .
+```
+
+## 入力ファイル（TOML）
+
+```toml
+[molecule]
+masses_amu = [14.0030740048, 14.0030740048]   # または reduced_mass_amu
+homonuclear = true
+nuclear_spin = 1.0
+
+[states.C]
+Lambda = 1
+S = 1
+gu = "u"                 # 等核分子では必須。Σ 状態には reflection = "+" / "-"
+[states.C.equilibrium]   # Te, we, wexe, weye, weze, Be, alphae, gammae, De, betae, He
+Te = 89136.88
+we = 2047.17
+Be = 1.8247
+A  = 39.2                # 微細構造定数はスカラー、または (v+1/2) の多項式係数 [a0, a1, ...]
+[states.C.levels.0]      # v ごとの上書き。キー: T B D H A A_D lambda lambda_D gamma gamma_D o p q p_D q_D
+A = 39.47
+
+[simulation]
+mode = "emission"        # "emission" | "absorption"
+T_rot = 350.0
+T_vib = 3000.0
+Jmax = 60
+[[simulation.transitions]]
+upper = "C"
+lower = "B"
+v_upper = [0, 1, 2]
+v_lower = [0, 1, 2, 3]
+[simulation.spectrum]
+axis = "wavelength_air"
+range = [290.0, 410.0]
+fwhm = 0.10
+```
+
+実際に動く例は [examples/n2_sps.toml](examples/n2_sps.toml) です。
+
+> **注意**: 例に入れた N₂ の微細構造定数（A, λ, γ, o, p, q）は**コード動作確認用の概略値**です。振動・回転の平衡定数は Huber & Herzberg (1979) に基づいていますが、定量的に使う場合は、信頼できる文献値（v ごとの値）に差し替えてください。
+
+## 規約
+
+- 基底は |Λ_s, Σ, Ω; J⟩（Λ_s = ±Λ、Ω = Λ_s + Σ）。分子固定系の J± は異常交換関係に従います（J₊ は Ω を下げる）。
+- N² = (J − S − L)² のうち L_z の部分のみを残し、遠心力歪みは −D N⁴ + H N⁶ とします。D 系の定数は [N², ·]₊/2 の形で入れます。
+- スピン–スピン相互作用は (2/3)λ(3S_z² − S²)、スピン–回転相互作用は γ N·S です。
+- Λ型二重項は Brown & Merer (1979) の形で、¹Π では E(e) − E(f) = q J(J+1) となります（テストで確認済み）。
+- σ_v|Λ, Σ, Ω⟩ = (−1)^(J−S+s) |−Λ, −Σ, −Ω⟩（s は Σ⁻ 状態で 1）。e/f は全パリティと (−1)^J（半整数 J では (−1)^(J−1/2)）の関係で決めます。
+- 線強度は S = (2J′+1)(2J″+1)|Σ c′c″ (−1)^(J′−Ω′) (J′ 1 J″; −Ω′ q Ω″) μ_q|² で、|μ_e| = 1 とします。和則は Σ_{J″} S = (2J′+1) です。Π–Σ 遷移では標準的な HLF の正規化のちょうど 2 倍になります。−Λ 成分の μ の符号は、パリティ選択則が厳密に成り立つように決め、その成立を毎回検査します。
+- 発光強度 ∝ g_ns · exp(−hcE_rot′/kT_rot) · N_v′ · ν⁴ · S · |R_v′v″|²。最大値を 1 に規格化しています。
+
+## 検証（tests/）
+
+- ²Π：Hill–Van Vleck の厳密式との一致
+- ²Σ：スピン–回転分裂の厳密式との一致
+- ¹Π：Λ型二重項の符号と大きさ
+- 乱数の定数を与えたときに [H, σ_v] = 0 となること（Σ±, Π, Δ、S = 1/2 〜 2）
+- ¹Σ–¹Σ と ¹Π–¹Σ の HLF、³Π–³Π の和則、パリティ選択則
+- RKR + DVR で G(v) が再現されること、同じ状態どうしの FCF が単位行列になること、N₂ SPS の FCF が文献の目安（0-0 ≈ 0.45 など）に合うこと
+- N₂ SPS 0-0 バンドのピークが文献のバンドヘッド 337.13 nm から ±0.1 nm 以内にあること
+
+## 現状の制限
+
+- 電子状態間の摂動（スピン軌道相互作用などによる状態間の結合）は扱いません。状態ごとに独立に計算します。
+- 超微細構造は扱いません。
+- FCF は回転なし（J = 0）の波動関数から計算しています（Herman–Wallis 効果なし）。
+- 一次の RKR です。高次の Dunham 項が大きい状態では、DVR の振動準位が G(v) から数 cm⁻¹ ずれることがあります（線位置は定数から直接計算するので影響しません）。
+- 二原子分子のみに対応しています。
+- 多数の行列を Python で組み立てているため、Jmax が大きく多数のバンドを含む計算では数十秒かかります。
+
+## 謝辞・ライセンス
+
+MIT License。`diatomspec/wigner.py` の 3j 記号は [Duo](https://github.com/ExoMol/Duo)（S. N. Yurchenko et al., MIT License）の `three_j` を移植したものです。詳細は [LICENSE](LICENSE) を参照してください。
