@@ -20,7 +20,7 @@
 方式Aは同じ定数からポテンシャル曲線と結合曲線を構成して Duo の入力を生成し，変分計算で得た線リストを取り込む．
 さらに，Duo を順計算器とする Levenberg--Marquardt 法で曲線を補正し，Duo の準位を方式Bの項値に一致させる機能を実装した．
 \Nt{} 第二正帯（SPS），第一正帯（FPS），\Ntp{} 第一負帯（FNS），および OH A--X，CN 紫外系で検証した結果，方式Bのバンドヘッドは文献値と 0.1~nm 以内（OH，CN は 0.04~nm 以内）で一致し，方式A・B間の準位差は補正後 0.1~\wn{} rms（333 準位）となった．
-また，主要な二原子分子の発光系 23 種の定数を NIST WebBook の Huber--Herzberg の表から生成し，名前で呼び出して計算できるライブラリにまとめた．計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
+計算の基礎理論（有効ハミルトニアンの行列要素，対称性と核スピン統計，回転線強度，RKR と DVR）を詳述し，主要な式を解析解と比べて数値的に検証した．また，主要な二原子分子の発光系 23 種の定数を NIST WebBook の Huber--Herzberg の表から生成し，名前で呼び出して計算できるライブラリにまとめた．計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
 \end{abstract}
 \vspace{1em}
 \end{@twocolumnfalse}
@@ -36,48 +36,563 @@
 方式Bは独立した実装，方式Aは Duo 実行ファイルを外部ソルバとして呼ぶ．
 両者を同じ入力で比較できることは，入力定数の符号規約の検証や，有効ハミルトニアンの打ち切り誤差の評価に役立つ．
 
-\section{方式B：有効ハミルトニアン}
-\subsection{回転・微細構造}
-各電子状態 $|\Lambda S\rangle$，振動準位 $v$ について，符号付き基底 $|\Lambda_s,\Sigma,\Omega;J\rangle$（$\Lambda_s=\pm\Lambda$）上で
+本報告では，計算の基礎となる理論を詳しくまとめた．
+\ref{sec:theory}章で準位（Born--Oppenheimer 分離，Hund の結合の場合，有効ハミルトニアンの各項，対称性），\ref{sec:intensity}章で遷移強度（Einstein 係数，Hönl--London 因子，選択則，分布，線形），\ref{sec:vib}章で振動波動関数（RKR，DVR，曲線と有効定数の関係）を扱う．
+主要な式は，実装とは独立な解析解と比べて検証した（\ref{sec:checks}節）．
+
+\section{基礎理論：二原子分子の準位}
+\label{sec:theory}
+本章と次の 2 章では，diatomspec が計算する量の理論的な背景を，実装で使った式と規約に沿ってまとめる．
+エネルギーはすべて波数単位（\wn{}，$E/hc$）で表す．
+本章の主要な式は，実装とは独立な解析解と比べて数値的に確かめた（\ref{sec:checks}節，表\ref{tab:checks}）．
+
+\subsection{分子ハミルトニアンと Born--Oppenheimer 分離}
+二原子分子の全ハミルトニアンは，核の運動エネルギー $T_N$ と，核を固定したときの電子のハミルトニアン $H_\mathrm{el}$ の和である．
+\begin{equation}
+H = T_N + H_\mathrm{el}(\mathbf{r};R) + H_\mathrm{SO} + H_\mathrm{SS} + \cdots
+\end{equation}
+ここで $\mathbf{r}$ は電子座標，$R$ は核間距離である（以下 $r$ と書く）．
+電子と核の質量比 $m_e/M\sim10^{-4}$ が小さいことから，波動関数を電子部分と核部分の積
+\begin{equation}
+\Psi = \phi_n(\mathbf{r};r)\,\frac{\chi_{nv}(r)}{r}\,\Theta_{J}(\theta,\varphi,\chi)
+\end{equation}
+で近似できる（Born--Oppenheimer 近似）．
+$\phi_n$ は核間距離 $r$ ごとに $H_\mathrm{el}$ を解いた固有関数で，その固有値 $V_n(r)$ がポテンシャルエネルギー曲線である．
+核の動径関数 $\chi_{nv}$ は
+\begin{equation}
+\left[-\frac{\hbar^2}{2\mu}\frac{d^2}{dr^2}+V_n(r)+\frac{\hbar^2}{2\mu r^2}\langle\mathbf{N}^2\rangle\right]\chi_{nv}=E\,\chi_{nv}
+\label{eq:radial}
+\end{equation}
+を満たす．$\mu=m_1m_2/(m_1+m_2)$ は換算質量，$\mathbf{N}$ は電子スピンを除いた角運動量（後述）である．
+電子・振動・回転のエネルギーの大きさはおよそ $1:(m_e/M)^{1/2}:(m_e/M)$，すなわち $10^4:10^3:1$~\wn{} の階層をなす．
+この階層のおかげで，ある電子状態 $n$，振動準位 $v$ の中の回転・微細構造を，後述の有効ハミルトニアンで別に扱える．
+
+本パッケージでは，回転定数と核間距離の換算に
+\begin{equation}
+B=\frac{\hbar^2}{2\mu r^2}\cdot\frac{1}{hc}=\frac{K}{\mu r^2},\quad K=16.857629~\mathrm{cm^{-1}\,amu\,\AA^2}
+\label{eq:K}
+\end{equation}
+を用いる（$\mu$ は amu，$r$ は \AA）．
+
+\subsection{項値と分光定数}
+電子状態 $n$ の振動回転準位の項値は，最低次では
+\begin{equation}
+T(v,J)=T_e+G(v)+F_v(J)
+\end{equation}
+と分かれる．
+$T_e$ はポテンシャル極小の高さ，$G(v)$ は極小から測った振動項，$F_v(J)$ は回転項である．
+Dunham 展開に対応する通常の分光定数を使うと
+\begin{align}
+G(v)&=\omega_e x-\omega_ex_e x^2+\omega_ey_e x^3+\omega_ez_e x^4,\label{eq:G}\\
+B_v&=B_e-\alpha_e x+\gamma_e x^2,\qquad D_v=D_e+\beta_e x \label{eq:Bv}
+\end{align}
+（$x=v+\tfrac12$）であり，$^1\Sigma$ 状態の回転項は
+\begin{equation}
+F_v(J)=B_vJ(J+1)-D_v[J(J+1)]^2+H_v[J(J+1)]^3
+\end{equation}
+となる．
+本パッケージは各 $v$ の定数 $T_v=T_e+G(v)$，$B_v$，$D_v$，$H_v$ を入力から作る．
+$v$ ごとの値を直接与えた場合はそれが優先される．
+Dunham の $Y_{00}$ 項は無視しているので，帯原点は $\nu_{00}=T_0'-T_0''$，$T_0=T_e+G(0)$ である．
+
+定数どうしには，ポテンシャルの形から決まる関係がある．
+調和振動子の範囲では Kratzer の関係
+\begin{equation}
+D_e=\frac{4B_e^3}{\omega_e^2}
+\label{eq:kratzer}
+\end{equation}
+が成り立つ．
+Morse ポテンシャル
+\begin{gather}
+U(r)=D\left[1-e^{-a(r-r_e)}\right]^2,\nonumber\\
+D=\frac{\omega_e^2}{4\omega_ex_e},\quad a=\sqrt{\frac{\omega_ex_e\,\mu}{K}}
+\label{eq:morse}
+\end{gather}
+では $G(v)$ が式(\ref{eq:G})の 2 次で厳密に打ち切られ，$\alpha_e$ は Pekeris の式 $\alpha_e=6\sqrt{\omega_ex_eB_e^3}/\omega_e-6B_e^2/\omega_e$ で与えられる．
+これらは振動波動関数の検算（\ref{sec:vib}章）に使う．
+
+\subsection{角運動量と Hund の結合の場合}
+二原子分子には，電子軌道角運動量 $\mathbf{L}$，電子スピン $\mathbf{S}$，核の回転角運動量 $\mathbf{R}$ がある．
+スピンを除いた角運動量を $\mathbf{N}=\mathbf{R}+\mathbf{L}$，全角運動量（核スピンを除く）を $\mathbf{J}=\mathbf{N}+\mathbf{S}$ とする．
+したがって
+\begin{equation}
+\mathbf{N}=\mathbf{J}-\mathbf{L}-\mathbf{S}
+\end{equation}
+である．
+軸対称な電場のため $\mathbf{L}$ は分子軸まわりに歳差運動し，その軸成分 $\Lambda=|M_L|$ だけがよい量子数になる．
+$\Lambda=0,1,2,\ldots$ の状態を $\Sigma,\Pi,\Delta,\ldots$ と呼ぶ．
+
+$\mathbf{S}$ の振る舞いは，スピン--軌道相互作用 $A\Lambda$ と回転 $BJ$ の大小で分かれる．
+\begin{itemize}
+\item \textbf{Hund の場合 (a)}：$|A\Lambda|\gg BJ$．$\mathbf{S}$ も分子軸に結合し，軸成分 $\Sigma$（$-S\le\Sigma\le S$）が決まる．$\Omega=\Lambda+\Sigma$ がよい量子数で，各 $\Omega$ 成分が別々の回転準位列をつくる．
+\item \textbf{Hund の場合 (b)}：$|A\Lambda|\ll BJ$（$\Sigma$ 状態では常に）．$\mathbf{S}$ は軸から外れ，$\mathbf{N}$ がよい量子数になる．$J=N+S,\ldots,|N-S|$ の微細構造成分 $F_1,F_2,\ldots$ に分かれる．
+\end{itemize}
+現実の分子は多くの場合，$J$ とともに (a) から (b) へ移る中間の結合をとる．
+本パッケージは常に場合 (a) の基底でハミルトニアン行列を組み，対角化する．
+場合 (a) の基底は完全系なので，対角化すれば中間の結合も厳密に扱える．
+
+場合 (a) の基底関数は
+\begin{equation}
+|n\Lambda;S\Sigma;J\Omega M\rangle=|n\Lambda\rangle\,|S\Sigma\rangle\,\sqrt{\tfrac{2J+1}{8\pi^2}}\,D^{J*}_{M\Omega}(\varphi,\theta,\chi)
+\end{equation}
+である．
+実装では符号付きの $\Lambda_s=\pm\Lambda$ を使い，$|\Lambda_s,\Sigma,\Omega;J\rangle$ で $|\Omega|\le J$ のものを基底とする．
+一つの $J$ の基底の数は $(2S+1)(2-\delta_{\Lambda0})$ 以下である．
+空間固定の $M$ はエネルギーに関係しないので省く．
+
+角運動量演算子の行列要素は次のとおりである．
+分子固定系の $J_\pm=J_x\pm iJ_y$ は異常交換関係 $[J_x,J_y]=-iJ_z$ に従い，$\Omega$ を逆向きに動かす．
+\begin{align}
+J_z|J\Omega\rangle&=\Omega|J\Omega\rangle,\nonumber\\
+J_\pm|J\Omega\rangle&=\sqrt{J(J+1)-\Omega(\Omega\mp1)}\;|J,\Omega\mp1\rangle \label{eq:Jpm}
+\end{align}
+一方，$\mathbf{S}$ は分子固定系でも通常の交換関係に従う．
+\begin{align}
+S_z|S\Sigma\rangle&=\Sigma|S\Sigma\rangle,\nonumber\\
+S_\pm|S\Sigma\rangle&=\sqrt{S(S+1)-\Sigma(\Sigma\pm1)}\;|S,\Sigma\pm1\rangle
+\end{align}
+$L_z|\Lambda_s\rangle=\Lambda_s|\Lambda_s\rangle$ であり，$L_\pm$ は $\Lambda$ の異なる電子状態をつなぐ．
+
+\subsection{有効ハミルトニアンの考え方}
+式(\ref{eq:radial})の $\langle\mathbf{N}^2\rangle$ や $H_\mathrm{SO}$ は，厳密には異なる振動準位や異なる電子状態をつなぐ．
+しかし注目する一つの $(n,v)$ と他の準位とのエネルギー差が大きければ，その影響は摂動として $(n,v)$ の中に繰り込める．
+準縮退摂動論（Van Vleck 変換）により，$(n,v)$ の空間 $P$ に作用する有効ハミルトニアンは 2 次までで
+\begin{equation}
+H_\mathrm{eff}=PHP+\sum_{k\notin P}\frac{PH'|k\rangle\langle k|H'P}{E^{(0)}-E_k}
+\label{eq:vanvleck}
+\end{equation}
+となる．
+2 次の項は次のような寄与を生む．
+\begin{itemize}
+\item 同じ電子状態の他の $v'$ との，$B(r)=K/\mu r^2$ を介した結合 → 遠心力歪み $D_v$，$H_v$（\ref{sec:curves}節）
+\item 他の電子状態との，$L_\pm$ を含む回転・スピン--軌道項を介した結合 → $\Lambda$ 型二重項 $o,p,q$，$\gamma$ と $\lambda$ への 2 次の寄与
+\end{itemize}
+したがって文献の分光定数はすべて，こうした寄与を含んだ「有効」な値である．
+方式Bはこの有効ハミルトニアンをそのまま使う．
+方式A（Duo）は $r$ に依存する曲線から出発し，振動準位間の結合を直接対角化するので，$D_v$ のような 2 次の効果が自動的に現れる．
+両方式の違いの多くはここから生じる．
+
+\subsection{回転項 $B\mathbf{N}^2$ の行列要素}
+$\mathbf{N}^2$ を展開すると
+\begin{equation}
+\mathbf{N}^2=\mathbf{J}^2+\mathbf{S}^2+\mathbf{L}^2-2\mathbf{J}\!\cdot\!\mathbf{S}-2\mathbf{J}\!\cdot\!\mathbf{L}+2\mathbf{L}\!\cdot\!\mathbf{S}
+\end{equation}
+となる．
+一つの電子状態の中では次のように扱う．
+\begin{itemize}
+\item $\mathbf{L}^2=L_z^2+(L_x^2+L_y^2)$ の後者は定数とみなし，$T_v$ に含める．
+\item $\mathbf{J}\cdot\mathbf{L}\to J_zL_z$，$\mathbf{L}\cdot\mathbf{S}\to L_zS_z$ とする．$L_\pm$ を含む部分は他の電子状態をつなぐので，式(\ref{eq:vanvleck})を通じて有効定数（$\Lambda$ 型二重項など）に繰り込まれる．
+\item $\mathbf{J}\cdot\mathbf{S}=J_zS_z+\tfrac12(J_+S_-+J_-S_+)$ はそのまま残す．
+\end{itemize}
+$\Omega=\Lambda_s+\Sigma$ を使って整理すると，行列要素は次のようになる．
+\begin{align}
+&\langle\Lambda\Sigma\Omega|B\mathbf{N}^2|\Lambda\Sigma\Omega\rangle\nonumber\\
+&\quad=B\left[J(J+1)+S(S+1)-\Omega^2-\Sigma^2\right],\label{eq:N2diag}\\
+&\langle\Lambda,\Sigma\pm1,\Omega\pm1|B\mathbf{N}^2|\Lambda\Sigma\Omega\rangle\nonumber\\
+&\quad=-B\sqrt{J(J+1)-\Omega(\Omega\pm1)}\sqrt{S(S+1)-\Sigma(\Sigma\pm1)} \label{eq:N2off}
+\end{align}
+非対角項(\ref{eq:N2off})はスピン脱結合（S-uncoupling）項と呼ばれ，$J$ が大きくなると $\Omega$ 成分を混ぜ，場合 (a) から (b) への移行を引き起こす．
+
+高次の遠心力項 $-D_v\mathbf{N}^4+H_v\mathbf{N}^6$ は，$\mathbf{N}^2$ の行列の積で作る．
+場合 (a) の基底では $\mathbf{N}^2$ が対角でないので，$\mathbf{N}^4$ は対角要素の 2 乗ではない．
+行列の積として作ることで，$D_v$ によるスピン脱結合の補正も正しく入る．
+
+\subsection{スピンに依存する項}
+\paragraph{スピン--軌道相互作用}
+$H_\mathrm{SO}=A\,\mathbf{L}\cdot\mathbf{S}$ のうち $(n,v)$ の中に残るのは $A L_zS_z$ で，
+\begin{equation}
+\langle\Lambda\Sigma\Omega|AL_zS_z|\Lambda\Sigma\Omega\rangle=A\Lambda_s\Sigma
+\end{equation}
+となる．
+$A>0$ を正常（regular，$\Omega$ が大きいほど高い），$A<0$ を逆転（inverted）という．
+
+\paragraph{スピン--スピン相互作用}
+$S\ge1$ の状態では，電子スピン双極子間の相互作用と，2 次のスピン--軌道相互作用が同じ形の演算子
+\begin{equation}
+H_\mathrm{SS}=\tfrac23\lambda\left(3S_z^2-\mathbf{S}^2\right),\
+\langle\Sigma|H_\mathrm{SS}|\Sigma\rangle=\tfrac23\lambda\left[3\Sigma^2-S(S+1)\right]
+\end{equation}
+を与える．
+$^3\Sigma$ では $|\Sigma|=1$ と $\Sigma=0$ の成分を $2\lambda$ だけ分ける．
+$\lambda$ は観測される有効値で，二つの寄与の和である．
+
+\paragraph{スピン--回転相互作用}
+回転に伴う磁場と電子スピンとの相互作用 $\gamma\,\mathbf{N}\cdot\mathbf{S}$ は，$\mathbf{N}\cdot\mathbf{S}=\mathbf{J}\cdot\mathbf{S}-L_zS_z-\mathbf{S}^2$ を使って
+\begin{align}
+\langle\Lambda\Sigma\Omega|\gamma\mathbf{N}\!\cdot\!\mathbf{S}|\Lambda\Sigma\Omega\rangle&=\gamma\left[\Sigma^2-S(S+1)\right],\\
+\langle\Lambda,\Sigma\pm1,\Omega\pm1|\gamma\mathbf{N}\!\cdot\!\mathbf{S}|\Lambda\Sigma\Omega\rangle&=\frac{\gamma}{2}\sqrt{J(J+1)-\Omega(\Omega\pm1)}\nonumber\\
+&\quad\times\sqrt{S(S+1)-\Sigma(\Sigma\pm1)}
+\end{align}
+となる．
+非対角要素は式(\ref{eq:N2off})と同じ形なので，実質的に $B\to B-\gamma/2$ の置き換えとして働く．
+
+\paragraph{遠心力歪みの補正}
+$A$，$\lambda$，$\gamma$ も核間距離に依存するので，回転による伸びで値が変わる．
+これを $\mathbf{N}^2$ との反交換子で表す．
+\begin{equation}
+\tfrac12A_D[\mathbf{N}^2,L_zS_z]_++\tfrac12\lambda_D[\mathbf{N}^2,H_\mathrm{SS}/\lambda]_++\tfrac12\gamma_D[\mathbf{N}^2,\mathbf{N}\!\cdot\!\mathbf{S}]_+
+\end{equation}
+反交換子の形にすることで，行列はエルミートに保たれる．
+
+\subsection{$\Lambda$ 型二重項}
+$\Lambda>0$ の状態では，$\Lambda_s=+\Lambda$ と $-\Lambda$ の成分が 0 次で縮退している．
+この縮退は，$\Sigma$ 状態との 2 次の相互作用で解ける．
+相互作用は，回転項の $-2B\,\mathbf{J}\cdot\mathbf{L}$ と $2B\,\mathbf{L}\cdot\mathbf{S}$，スピン--軌道項の $A\,\mathbf{L}\cdot\mathbf{S}$ に含まれる $L_\pm$ を通じて起こる．
+$\Lambda=1$ では，$\Lambda_s$ を $\pm2$ 変える有効演算子として，Brown と Merer の形\cite{brownmerer}
+\begin{align}
+H_\Lambda&=\tfrac12(o+p+q)\left(S_+^2e^{-2i\varphi}+S_-^2e^{2i\varphi}\right)\nonumber\\
+&\quad-\tfrac12(p+2q)\left(J_+S_+e^{-2i\varphi}+J_-S_-e^{2i\varphi}\right)\nonumber\\
+&\quad+\tfrac12q\left(J_+^2e^{-2i\varphi}+J_-^2e^{2i\varphi}\right)
+\label{eq:LD}
+\end{align}
+を用いる．
+$e^{\mp2i\varphi}$ は $\Lambda_s$ を $\mp2$ 変える因子で，$\langle\Lambda_s\mp2|e^{\mp2i\varphi}|\Lambda_s\rangle=1$ とする．
+2 次摂動の式から，パラメータの大きさはおよそ $o\propto A^2$，$p\propto AB$，$q\propto B^2$ を $\Pi$--$\Sigma$ のエネルギー差で割ったものになる．
+$p_D$，$q_D$ はそれぞれ $p$，$q$ の部分と $\mathbf{N}^2$ の反交換子である．
+
+この項による e/f 準位の分裂は，次の極限で簡単な形になる．
+\begin{itemize}
+\item 場合 (a) の $^2\Pi_{1/2}$：$|E_e-E_f|=(p+2q)(J+\tfrac12)$．本実装の位相規約（式(\ref{eq:sigmav})）では $E_e-E_f=-(p+2q)(J+\tfrac12)$ となった（表\ref{tab:checks}）．符号は位相規約に依存し，文献によって異なるので，$p,q$ を文献から写すときはその文献の規約を確かめる必要がある．
+\item $^1\Pi$ と，場合 (b) の極限：$|E_e-E_f|\simeq qN(N+1)$．
+\end{itemize}
+
+\subsection{対称性：パリティ，e/f，g/u と核スピン}
+\label{sec:sym}
+\paragraph{全パリティ}
+空間反転 $E^*$ に対する偶奇（全パリティ，$+$/$-$）は厳密な量子数である．
+分子固定系では $E^*$ は分子を含む面での鏡映 $\sigma_v$ として働き，場合 (a) の基底に対して
+\begin{equation}
+\sigma_v|\Lambda_s,S,\Sigma;J,\Omega\rangle=(-1)^{J-S+s}|-\Lambda_s,S,-\Sigma;J,-\Omega\rangle
+\label{eq:sigmav}
+\end{equation}
+（Brown と Carrington の規約）となる．$s$ は $\Sigma^-$ 状態で 1，それ以外で 0 である．
+したがってパリティの固有関数は
+\begin{equation}
+|J\Omega\pm\rangle=\frac{1}{\sqrt2}\left[|\Lambda_s\Sigma\Omega\rangle\pm(-1)^{J-S+s}|-\Lambda_s,-\Sigma,-\Omega\rangle\right]
+\end{equation}
+である．$\Lambda=\Sigma=0$ の基底関数は 1 個で，パリティ $(-1)^{J-S+s}$ をもつ．
+ハミルトニアンは $\sigma_v$ と可換なので，この基底で $+$ と $-$ のブロックに分けて別々に対角化する．
+ブロックに分けておけば，e と f の準位がたまたま縮退していても数値的に混ざらない．
+
+\paragraph{e/f ラベル}
+パリティは $J$ とともに交互に変わるので，$J$ による交代を除いた e/f ラベルを使う．
+半整数 $J$ ではパリティが $+(-1)^{J-1/2}$ の準位を e，$-(-1)^{J-1/2}$ を f とする．
+整数 $J$ では $(-1)^J$ を基準にする．
+
+\paragraph{g/u と核スピン統計}
+等核分子では，電子座標の反転に対する偶奇 g/u が加わる．
+さらに核の交換 $P_{12}$ に対して，振動回転電子準位は対称（s）か反対称（a）に分かれる．
+g 状態では $+$ 準位が s，$-$ 準位が a であり，u 状態では逆になる．
+全波動関数は，ボース粒子の核なら $P_{12}$ に対して対称，フェルミ粒子なら反対称でなければならない．
+核スピン $I$ の 2 核のスピン関数 $(2I+1)^2$ 個のうち，対称なものは $(2I+1)(I+1)$ 個，反対称なものは $(2I+1)I$ 個である．
+したがって核スピン重みは
+\begin{equation}
+g_\mathrm{ns}=\begin{cases}(2I+1)(I+1)&\text{s 準位（ボース粒子）}\\(2I+1)I&\text{a 準位（ボース粒子）}\end{cases}
+\end{equation}
+で，フェルミ粒子では s と a を入れ替える．
+$^{14}$\Nt{}（$I=1$）では s:a $=6:3$ となり，回転線の強度が 1 本おきに 2:1 で交代する．
+$^{16}$O$_2$ と $^{12}$C$_2$（$I=0$）では a 準位が存在しない．このため O$_2$ X$^3\Sigma_g^-$ には奇数の $N$ しかなく，C$_2$ Swan 帯などでは線が 1 本おきに欠ける．
+
+\subsection{解析的な極限}
+\label{sec:analytic}
+いくつかの特別な場合は，行列が小さく閉じた形の解をもつ．
+これらは実装の検算に使った．
+
+\paragraph{$^2\Sigma$ 状態}
+$N$ がよい量子数で，各 $J$ の $\pm$ ブロックは 1 次元になる．
+$D_v$ を含めて厳密に
+\begin{align}
+F_1(N)&=BN(N+1)-D[N(N+1)]^2+\tfrac12\gamma N,\nonumber\\
+F_2(N)&=BN(N+1)-D[N(N+1)]^2-\tfrac12\gamma(N+1)
+\label{eq:2sigma}
+\end{align}
+（$F_1$ は $J=N+\frac12$，$F_2$ は $J=N-\frac12$）となり，スピン--回転分裂は $\gamma(N+\tfrac12)$ である．
+
+\paragraph{$^3\Sigma$ 状態}
+$J=N$ の成分（$F_2$）はパリティのブロックで単独になり，
+\begin{equation}
+F_2(N)=BN(N+1)-D[N(N+1)]^2+\tfrac23\lambda-\gamma
+\label{eq:3sigma}
+\end{equation}
+となる．$F_1$ と $F_3$ は $2\times2$ の行列の固有値である．
+
+\paragraph{$^2\Pi$ 状態（Hill--Van Vleck）}
+$D=0$ のとき，$^2\Pi_{1/2}$ と $^2\Pi_{3/2}$ の $2\times2$ 行列は式(\ref{eq:N2diag})，(\ref{eq:N2off})から，対角要素が
+$B[J(J+1)+\tfrac14]-\tfrac12A$ と $B[J(J+1)-\tfrac74]+\tfrac12A$，
+非対角要素が $-B\sqrt{(J-\tfrac12)(J+\tfrac32)}$ となる．
+その固有値は
+\begin{equation}
+F_\pm(J)=B\left[(J+\tfrac12)^2-1\right]\pm\frac{B}{2}\sqrt{4(J+\tfrac12)^2+Y(Y-4)}
+\label{eq:hvv}
+\end{equation}
+（$Y=A/B$）で，Hill と Van Vleck の式\cite{hvv}に一致する．
+本パッケージのエネルギーの原点はこの式の原点，すなわちスピン--軌道分裂の中心である．
+$|Y|\gg J$ なら場合 (a)，$J\gg|Y|$ なら場合 (b) に近い．
+図\ref{fig:hund}は，$(F-B[(J+\frac12)^2-1])/B(J+\frac12)$ が $J$ とともに $\pm1$（場合 (b) の極限）に近づく様子を示す．
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/hund_2pi.pdf}
+\caption{$^2\Pi$ 状態の項値（式(\ref{eq:hvv})から $B[(J+\frac12)^2-1]$ を引き $B(J+\frac12)$ で割ったもの）．$Y=A/B=-7.5$ は OH X$^2\Pi$ に近い．$J\to\infty$ で $\pm1$（場合 (b)）に近づく．本パッケージの対角化で計算した．}
+\label{fig:hund}
+\end{figure}
+
+\paragraph{準位のラベル}
+中間の結合では $\Omega$ も $N$ も厳密な量子数ではない．
+本パッケージは固有ベクトルから，最も重みの大きい $|\Omega|$ と，期待値 $\langle\mathbf{N}^2\rangle=N(N+1)$ に最も近い整数 $N$ を求め，それを準位のラベルにする．
+微細構造成分の番号は $F_i$，$i=N+S-J+1$（$F_1$ が $J=N+S$）とする．
+
+\section{遷移強度の理論}
+\label{sec:intensity}
+\subsection{電気双極子遷移と Einstein 係数}
+上の準位 $u$ から下の準位 $l$ への自然放出の Einstein 係数は，CGS 単位で
+\begin{equation}
+A_{ul}=\frac{64\pi^4\nu^3}{3h\,(2J'+1)}\,\mathcal{S}_{ul},\quad
+\mathcal{S}_{ul}=\sum_{M'M''p}\left|\langle uM'|\mu_p|lM''\rangle\right|^2
+\label{eq:einstein}
+\end{equation}
+である．
+$\nu$ は遷移の波数，$\mathcal{S}_{ul}$ は空間固定の双極子成分 $\mu_p$ について上下の $M$ を足した線強度である．
+Born--Oppenheimer 近似のもとで，線強度は電子・振動・回転の部分に分かれる．
+\begin{equation}
+\mathcal{S}_{ul}=S_\mathrm{rot}(J',J'')\,\left|R_{v'v''}\right|^2,\quad
+R_{v'v''}=\langle\chi_{v'}|\mu_e(r)|\chi_{v''}\rangle
+\label{eq:factor}
+\end{equation}
+$\mu_e(r)$ は電子遷移モーメント関数である．$\mu_e$ が一定なら $|R_{v'v''}|^2\propto q_{v'v''}=|\langle\chi_{v'}|\chi_{v''}\rangle|^2$（Franck--Condon 因子）となる．
+$\mu_e(r)$ がゆるやかに変わるときは，$r$ 重心 $\bar r_{v'v''}=\langle\chi_{v'}|r|\chi_{v''}\rangle/\langle\chi_{v'}|\chi_{v''}\rangle$ を使って $R_{v'v''}\simeq\mu_e(\bar r_{v'v''})\langle\chi_{v'}|\chi_{v''}\rangle$ と近似できる．
+本パッケージは $\mu_e(r)$ を多項式で与えれば積分 $R_{v'v''}$ を数値的に計算し，与えなければ Franck--Condon 因子を使う．
+$r$ 重心も出力する．
+バンドごとの強度 $|R_{v'v''}|^2$ を直接与えることもできる．
+
+\subsection{回転線強度}
+空間固定の成分 $\mu_p$ は，分子固定の成分 $\mu_q$（$q=\Delta\Lambda=0,\pm1$）と回転行列で
+$\mu_p=\sum_qD^{1*}_{pq}\,\mu_q$ の関係にある．
+基底関数の回転部分も $D$ 関数なので，Euler 角についての積分は 3 つの $D$ 関数の積分，すなわち 3j 記号の積になる．
+$M'$，$M''$，$p$ について和をとると，場合 (a) の基底で展開した固有ベクトル $|u\rangle=\sum_ic'_i|i\rangle$，$|l\rangle=\sum_jc''_j|j\rangle$ の間の回転線強度は
+\begin{align}
+S_\mathrm{rot}&=(2J'+1)(2J''+1)\nonumber\\
+&\quad\times\Bigl|\sum_{ij}c'_ic''_j(-1)^{J'-\Omega'_i}
+\begin{pmatrix}J'&1&J''\\-\Omega'_i&q&\Omega''_j\end{pmatrix}\mu_q\,\delta_{\Sigma'_i\Sigma''_j}\Bigr|^2
+\label{eq:Srot}
+\end{align}
+となる．
+双極子演算子はスピンに作用しないので $\Delta\Sigma=0$ である．
+電子部分は $|\mu_q|=1$ とし，振動部分は式(\ref{eq:factor})で別に掛ける．
+3j 記号は Racah の式を有理数で評価する（Duo 由来，MIT ライセンス）．
+
+$-\Lambda$ 成分どうしの遷移モーメント $\mu_{-q}$ と $\mu_q$ の相対的な符号 $\eta=\pm1$ は，電子波動関数の位相規約で決まる．
+本パッケージでは，パリティの選択則（$+\leftrightarrow-$）が厳密に成り立つほうの $\eta$ を数値的に選び，同じパリティ間の強度が $10^{-10}$ 以下になることを確かめてから使う．
+
+式(\ref{eq:Srot})の規格化では，一重項の Hönl--London 因子が次のようになる．
+\begin{itemize}
+\item $^1\Sigma$--$^1\Sigma$：$S_R=J''+1$，$S_P=J''$
+\item $^1\Pi$--$^1\Sigma$：$S_R=J''+2$，$S_Q=2J''+1$，$S_P=J''-1$
+\end{itemize}
+下の準位 $J''$ からの和は $(2-\delta_{0\Lambda'}\delta_{0\Lambda''})(2S+1)(2J''+1)$ で，Whiting らの規格化に一致する．
+また上の準位一つから出るすべての線の和は $2J'+1$ になる（和則）．
+式(\ref{eq:einstein})により，この和則は上の準位の全放出確率が $J'$ によらないことを意味する．
+
+\subsection{選択則}
+電気双極子遷移の選択則は次のとおりである．
+\begin{itemize}
+\item 厳密な規則：$\Delta J=0,\pm1$（$0\leftrightarrow0$ は禁制），$+\leftrightarrow-$，等核分子では s$\leftrightarrow$s，a$\leftrightarrow$a
+\item 電子状態の規則：$\Delta S=0$，$\Delta\Lambda=0,\pm1$，$\Sigma^+\leftrightarrow\Sigma^+$，$\Sigma^-\leftrightarrow\Sigma^-$，等核分子では g$\leftrightarrow$u
+\item 場合 (a)：$\Delta\Sigma=0$，$\Delta\Omega=0,\pm1$
+\item 場合 (b)：$\Delta N=0,\pm1$（$\Sigma$--$\Sigma$ では $\Delta N=0$ は禁制）
+\end{itemize}
+本パッケージは電子状態の規則（$S$，$\Lambda$，$\Sigma^\pm$，g/u）を最初に確かめ，回転の規則は式(\ref{eq:Srot})とパリティのブロックから自動的に満たされる．
+$\Sigma$--$\Sigma$ 遷移で Q 枝が現れないのは，$\Sigma$ 状態ではパリティが $J$ とともに交代するため，$\Delta J=0$ では $+\leftrightarrow-$ を満たせないからである．
+
+\subsection{枝の名前とバンドヘッド}
+回転線は $\Delta J=J'-J''=-1,0,+1$ に応じて P，Q，R 枝と呼ぶ．
+微細構造成分の番号を添えて $R_{12}$ のように書く（上の $F_i$，下の $F_j$）．
+$i=j$ を主枝，$i\ne j$ をサテライト枝という．
+
+$^1\Sigma$--$^1\Sigma$ で遠心力を無視すると，線の波数は
+\begin{align}
+\nu(m)&=\nu_0+(B'+B'')m+(B'-B'')m^2,\label{eq:fortrat}\\
+&m=J''+1\ (\text{R}),\quad m=-J''\ (\text{P})\nonumber
+\end{align}
+の 1 本の放物線（Fortrat 放物線）にのる．
+$\nu(m)$ は $m_h=-(B'+B'')/[2(B'-B'')]$ で極値をとり，そこに線が集中してバンドヘッドができる．
+ヘッドの位置は
+\begin{equation}
+\nu_h-\nu_0=-\frac{(B'+B'')^2}{4(B'-B'')}
+\end{equation}
+である．
+$B'<B''$ ならヘッドは R 枝にでき，バンドは赤（長波長）側に裾を引く．OH A--X（$B'=17.0$，$B''=18.6$）がこれにあたる．
+$B'>B''$ ならヘッドは P 枝にでき，紫側に裾を引く．\Nt{} SPS や CN 紫外系がこれにあたる．
+\ref{sec:verify}章で CN のヘッドを P 枝の最大波長として求めたのはこのためである．
+
+\subsection{分布と発光強度}
+局所熱平衡では，上の準位の数密度は
+\begin{equation}
+N_u=\frac{N}{Q}\,g_\mathrm{ns}(2J'+1)\exp\!\left(-\frac{c_2E_u}{T}\right)
+\end{equation}
+である（$Q$ は分配関数，$c_2=hc/k=1.438777$~cm\,K）．
+放射される線のパワーは $N_uA_{ul}hc\nu$ で，式(\ref{eq:einstein})を代入すると $(2J'+1)$ が打ち消し合う．
+\begin{equation}
+I_{ul}\propto g_\mathrm{ns}\,e^{-c_2E'_\mathrm{rot}/T_\mathrm{rot}}\,N_{v'}\,\nu^4\,S_\mathrm{rot}\,|R_{v'v''}|^2
+\label{eq:emission}
+\end{equation}
+光子数で数える場合は $\nu^4$ を $\nu^3$ にする．
+
+プラズマでは回転と振動の分布がそろわないことが多いので，二つの温度を分けて使う．
+$E'_\mathrm{rot}$ はその振動準位の最低準位から測った回転・微細構造のエネルギーで，回転温度 $T_\mathrm{rot}$ に従う．
+振動分布は $N_{v'}=\exp\{-c_2[G(v')-G(0)]/T_\mathrm{vib}\}$ とするか，$v'$ ごとの値を直接与える．
+上の状態の微細構造成分（$^3\Pi$ の $\Omega$ 成分など）は $E'_\mathrm{rot}$ に含まれるので，$T_\mathrm{rot}$ で分布する．
+相対強度だけを扱うので，分配関数は省き，最大値を 1 に規格化する．
+
+吸収では，積分断面積として
+\begin{equation}
+\sigma_{lu}\propto g_\mathrm{ns}\,e^{-c_2E''/T}\,\nu\,S_\mathrm{rot}\,|R_{v'v''}|^2\left(1-e^{-c_2\nu/T}\right)
+\end{equation}
+を使う．最後の因子は誘導放出の補正である．
+
+\subsection{線形と波長}
+実測スペクトルの線幅には，次の要因が効く．
+\begin{itemize}
+\item Doppler 幅（Gauss 形）：半値全幅 $\Delta\nu_D=\nu_0\sqrt{8kT\ln2/mc^2}=7.16\times10^{-7}\,\nu_0\sqrt{T/M}$（$M$ は amu）．たとえば OH（$M=17$）の 309~nm 線は 3000~K で 0.003~nm である．
+\item 自然幅と圧力幅（Lorentz 形）：半値全幅 $1/(2\pi c\tau)$ と，衝突頻度に比例する幅．
+\item 分光器の装置関数：通常 0.01--0.1~nm で，多くの測定ではこれが最大である．
+\end{itemize}
+Gauss 形と Lorentz 形の畳み込みは Voigt 関数になる．
+本パッケージは，指定した軸（空気波長・真空波長・波数）の等間隔格子に線を線形に振り分け，Gauss，Lorentz，Voigt の線形を FFT で畳み込む．
+半値幅は軸の単位で一定とする．
+波長軸で幅一定なら，波数軸では $\Delta\nu=\Delta\lambda/\lambda^2$ で幅が変わる．
+
+真空波長は $\lambda_\mathrm{vac}=10^7/\nu$~nm である．
+空気波長には Morton\cite{morton}の屈折率（15~$^\circ$C，101325~Pa の乾燥空気）を使う．
+\begin{equation}
+n-1=8.34254\times10^{-5}+\frac{2.406147\times10^{-2}}{130-\sigma^2}+\frac{1.5998\times10^{-4}}{38.9-\sigma^2}
+\end{equation}
+$\sigma=1/\lambda_\mathrm{vac}$ は $\mu\mathrm{m^{-1}}$ 単位である．
+300~nm では $\lambda_\mathrm{vac}-\lambda_\mathrm{air}=0.087$~nm で，バンドヘッドの比較精度（0.01~nm）よりずっと大きいので，この換算は省けない．
+空気が不透明な 200~nm 以下（CO 第 4 正帯など）では真空波長を使う．
+
+\section{振動波動関数}
+\label{sec:vib}
+\subsection{RKR 法}
+Franck--Condon 因子を計算するには，ポテンシャル曲線が必要である．
+分光定数 $G(v)$，$B_v$ からポテンシャルを作る標準的な方法が，Rydberg--Klein--Rees（RKR）法\cite{rees}である．
+半古典的な量子化条件 $\oint p\,dr=h(v+\tfrac12)$ を $v$ について連続的に扱うと，エネルギー $G(v)$ における二つの古典回転点 $r_\pm(v)$ について，Klein の積分
+\begin{align}
+f(v)&=\frac{r_+-r_-}{2}=\sqrt{\frac{K}{\mu}}\int_{-1/2}^{v}\frac{dv'}{\sqrt{G(v)-G(v')}},\\
+g(v)&=\frac{1}{2}\left(\frac{1}{r_-}-\frac{1}{r_+}\right)=\sqrt{\frac{\mu}{K}}\int_{-1/2}^{v}\frac{B_{v'}\,dv'}{\sqrt{G(v)-G(v')}}
+\end{align}
+が導かれる（$K$ は式(\ref{eq:K})）．
+これを解いて
+\begin{equation}
+r_\pm(v)=\sqrt{f^2+f/g}\pm f
+\end{equation}
+となる．
+被積分関数は $v'\to v$ で発散するので，$v'=v-s^2$ と変数変換する．
+\begin{equation}
+\int_{-1/2}^{v}\frac{dv'}{\sqrt{G(v)-G(v')}}=\int_0^{\sqrt{v+1/2}}\frac{2s\,ds}{\sqrt{G(v)-G(v-s^2)}}
+\end{equation}
+$s\to0$ で $G(v)-G(v-s^2)\simeq G'(v)s^2$ なので，被積分関数は $2/\sqrt{G'(v)}$ に近づき有限になる．
+これを 96 点の Gauss--Legendre 求積で計算する．
+$G(v)$ が単調に増加することが必要で，そうでなければ RKR は作れない（\ref{sec:limits}章）．
+
+回転点は $v=-0.49$ から使う最高準位 $+2$ まで $\Delta v=0.25$ 刻みで求め，単調な 3 次補間（PCHIP）でつなぐ．
+最内点より内側は指数関数，最外点より外側は Morse 型の関数で解離極限（$\omega_e^2/4\omega_ex_e$ と $1.5\,U_\mathrm{max}$ の大きいほう）に近づける．
+これらの延長は波動関数の裾にしか効かない．
+RKR は 1 次の WKB 近似だが，Morse ポテンシャルでは WKB の量子化が厳密なので，$f(v)$ は厳密な回転点の幅に一致するはずである．
+実際に $10^{-12}$ の相対精度で一致した（表\ref{tab:checks}）．
+
+$v$ ごとの $T_v$，$B_v$ を 3 準位以上与えた場合は，それを $x=v+\frac12$ の多項式で近似してから RKR に使う（自由度が 1 以上残るように次数を選ぶ）．
+
+\subsection{sinc-DVR}
+動径方程式(\ref{eq:radial})（$J=0$）は，Colbert と Miller の sinc 関数による離散変数表現（DVR）\cite{dvr}で解く．
+等間隔の格子 $r_i=r_0+i\,\Delta r$ 上で，運動エネルギーの行列は
+\begin{equation}
+T_{ij}=\frac{K}{\mu\,\Delta r^2}(-1)^{i-j}\begin{cases}\pi^2/3&(i=j)\\2/(i-j)^2&(i\ne j)\end{cases}
+\end{equation}
+であり，ポテンシャルは対角要素 $V(r_i)$ として入る．
+この行列を対角化すると，固有値が振動準位（極小から測った値），固有ベクトルが格子点上の波動関数になる．
+固有値は格子間隔を細かくすると指数関数的に収束する．
+700 点の格子で Morse ポテンシャルを解くと，$v\le20$ の厳密解と $5\times10^{-10}$~\wn{} 以内で一致した．
+
+固有ベクトルを $\sum_i\chi_i^2=1$ で規格化すれば，重なり積分は内積 $\sum_i\chi'_i\chi''_i$ になる．
+Franck--Condon 因子 $q_{v'v''}$，遷移モーメント積分 $R_{v'v''}$，$r$ 重心はすべてこの内積で計算する．
+上下の状態は共通の格子で解く．
+RKR ポテンシャルを DVR で解いた準位は $G(v)$ を再現するはずなので，両者の差が $\max(2~\wn{},0.005\,\omega_e)$ を超えれば警告を出す．
+差が大きいのは，振動定数が足りずポテンシャルが不正確な場合である．
+なお方式Bの準位エネルギーには常に $G(v)$ を使い，DVR の固有値は使わない．
+
+図\ref{fig:pot}に，\Nt{} の B，C 状態について，こうして作った RKR ポテンシャルと振動波動関数を示す．
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig/n2_pot.pdf}
+\caption{\Nt{} C$^3\Pi_u$（$v=0$--4）と B$^3\Pi_g$（$v=0$--9）の RKR ポテンシャルと，sinc-DVR で求めた振動波動関数（各準位の高さに描いた）．SPS の Franck--Condon 因子はこれらの重なりから求まる．}
+\label{fig:pot}
+\end{figure}
+
+\subsection{ポテンシャル曲線と有効定数の関係}
+\label{sec:curves}
+方式A（Duo）は分光定数ではなく $r$ の関数を入力にとるので，両者の関係を整理しておく．
+
+1 次の摂動では，回転定数は振動波動関数による期待値
+\begin{equation}
+B_v=\langle\chi_v|K/\mu r^2|\chi_v\rangle
+\end{equation}
+である．
+2 次の摂動（式(\ref{eq:vanvleck})）では，同じ電子状態の他の $v'$ との $B(r)$ を介した結合から $[J(J+1)]^2$ の項が生じ，
+\begin{equation}
+D_v=\sum_{v'\ne v}\frac{|\langle\chi_v|K/\mu r^2|\chi_{v'}\rangle|^2}{G(v')-G(v)}
+\label{eq:Dpert}
+\end{equation}
+となる．
+\Nt{} X 状態の Morse ポテンシャルでこれを計算すると $D_0=5.744\times10^{-6}$~\wn{} で，Kratzer の式(\ref{eq:kratzer})の $5.737\times10^{-6}$ とよく合う（観測値は $D_e=5.76\times10^{-6}$）．
+同じ計算で求めた $B_0=1.98971$ は，Pekeris の $\alpha_e$ を使った $B_0$ と $10^{-5}$ で一致する．
+実測の $\alpha_e$ を使った $B_0=1.98958$ とは $1.3\times10^{-4}$ 異なるが，これは Morse 関数の形の制約による．
+
+このように，曲線から出発する方式Aでは $D_v$ や $B_v$ の $v$ 依存性がポテンシャルの形で決まり，入力の値とは独立になる．
+一方，$A$，$\lambda$，$\gamma$，$o,p,q$ のような結合定数は，$r$ の関数 $X(r)$ の振動期待値 $\langle\chi_v|X(r)|\chi_v\rangle$ が対応する．
+方式Aの入力を作るときは，この期待値が入力の $X_v$ に一致するように $X(r)$ を決める（\ref{sec:duomap}節）．
+
+\section{方式B：有効ハミルトニアンの実装}
+\ref{sec:theory}章の式を，次の手順で実装した．
+\begin{enumerate}
+\item 各電子状態・各 $v$ について，入力から定数 $T_v,B_v,D_v,H_v,A,A_D,\lambda,\lambda_D,\gamma,\gamma_D,o,p,q,p_D,q_D$ を作る．微細構造定数は定数でも $x=v+\frac12$ の多項式でも与えられる．
+\item 各 $J$ について符号付き場合 (a) 基底を作り，$J_\pm,S_\pm,J_z,S_z,L_z,e^{\pm2i\varphi}$ の行列から $\mathbf{N}^2$，$L_zS_z$，$H_\mathrm{SS}$，$\mathbf{N}\cdot\mathbf{S}$，式(\ref{eq:LD})の 3 項を組む．全体のハミルトニアンは
 \begin{align}
 H &= T_v + B_v\mathbf{N}^2 - D_v\mathbf{N}^4 + H_v\mathbf{N}^6
    + A_v L_zS_z \nonumber\\
   &\quad + \tfrac{2}{3}\lambda_v(3S_z^2-\mathbf{S}^2) + \gamma_v\,\mathbf{N}\!\cdot\!\mathbf{S}
-   + H_{\Lambda} \label{eq:H}
+   + H_{\Lambda}+(\text{遠心力補正}) \label{eq:H}
 \end{align}
-を組む．$\mathbf{N}=\mathbf{J}-\mathbf{L}-\mathbf{S}$ であり，分子固定系の $J_\pm$ は $\Omega$ を下げる（異常交換関係）．
-$A_D, \lambda_D, \gamma_D$ などの遠心力補正は $\tfrac12[\mathbf{N}^2,\,\cdot\,]_+$ で加える．
-$\Lambda$ 型二重項 $H_\Lambda$ は Brown--Merer 形式\cite{brownmerer}
-\begin{align}
-H_\Lambda &= \tfrac{o+p+q}{2}\,(S_+^2e^{-2i\phi}+\mathrm{h.c.})
- - \tfrac{p+2q}{2}\,(J_+S_+e^{-2i\phi}+\mathrm{h.c.}) \nonumber\\
- &\quad + \tfrac{q}{2}\,(J_+^2e^{-2i\phi}+\mathrm{h.c.})
-\end{align}
-を用いた．
-鏡映 $\sigma_v|\Lambda,\Sigma,\Omega\rangle=(-1)^{J-S+s}|-\Lambda,-\Sigma,-\Omega\rangle$ により $\pm$ パリティのブロックに分けて対角化し，e/f ラベルは $(-1)^{J-1/2}$ または $(-1)^J$ との比較で付ける．
-$^2\Pi$ では Hill--Van Vleck の解析解\cite{hvv}と $10^{-10}$~\wn{} 以下で一致した（$J=1000.5$ まで）．
-
-\subsection{振動部分と遷移強度}
-$v$ ごとの $T_v, B_v$ が 3 準位以上あれば多項式でフィットし，それを第一次 RKR\cite{rees}に用いて回転点を求める．
-最小点付近では $v<0$ の点も補い，内壁は指数関数，外側は Morse 型で延長する．
-ポテンシャルを Colbert--Miller の sinc-DVR\cite{dvr}で解いて振動波動関数を得て，Franck--Condon 因子と（必要なら $r$ 依存の）遷移モーメント積分 $R_{v'v''}$ を求める．
-
-回転線強度は
-\begin{equation}
-S = (2J'+1)(2J''+1)\Bigl|\sum c'c''(-1)^{J'-\Omega'}
-\begin{pmatrix}J'&1&J''\\-\Omega'&q&\Omega''\end{pmatrix}\mu_q\Bigr|^2
-\end{equation}
-で計算する．3j 記号は Racah の式を有理数演算で評価する（Duo 由来，MIT ライセンス）．
-発光強度は $g_\mathrm{ns}\,e^{-E_\mathrm{rot}/kT_\mathrm{rot}}N_v\,\nu^4 S R^2$ とし，等核分子の核スピン重み（$^{14}$\Nt{} で s:a = 6:3），Gauss/Lorentz/Voigt 線形，Morton の空気屈折率\cite{morton}を扱う．
-$^3\Pi$--$^3\Pi$ の回転線強度の和則は $10^{-15}$ の相対精度で成り立つ．
+で，対称行列であることを確かめる．
+\item 式(\ref{eq:sigmav})のパリティ固有基底でブロックに分けて対角化し，$\langle\mathbf{N}^2\rangle$ から $N$ と $F_i$，固有ベクトルから $|\Omega|$，パリティから e/f のラベルを付ける．
+\item 下の状態の $J''\le J_\mathrm{max}+1$，上の状態の $J'\le J_\mathrm{max}$ の準位の組について式(\ref{eq:Srot})の行列を作り，固有ベクトルで挟んで $S_\mathrm{rot}$ を得る．
+\item RKR と DVR から $q_{v'v''}$ または $R_{v'v''}$ を求め，式(\ref{eq:emission})で強度を計算し，線形を畳み込む．
+\end{enumerate}
+計算量は，一つの $J$ で基底の次元 $n\le2(2S+1)$ の対角化だけなので，$J$ の上限は事実上ない．
 
 \section{方式A：Duo 連携}
+\subsection{Duo の計算法}
+Duo\cite{duo}は，複数の電子状態の結合した動径方程式を変分法で解くプログラムである．
+各電子状態 $n$ のポテンシャル $V_n(r)$ について，まず $J=0$ の振動問題を格子上で解き，その固有関数 $|n,v\rangle$ を縮約基底とする．
+次に各 $J$ について，基底 $|n,v,\Lambda_s,S,\Sigma;J,\Omega\rangle$ 上で全ハミルトニアンの行列を作って対角化する．
+行列要素は，$r$ の関数として与えた結合（スピン--軌道 $A(r)$，スピン--スピン，スピン--回転，$\Lambda$ 型二重項，回転 $K/\mu r^2$ など）の振動積分 $\langle n,v|X(r)|n',v'\rangle$ と，\ref{sec:theory}章と同じ角運動量の行列要素の積である．
+
+方式Bとの本質的な違いは，$v\ne v'$ の非対角積分も行列に含まれることである．
+このため，式(\ref{eq:Dpert})の遠心力歪みや $B_v$ の $v$ 依存性，回転による振動波動関数の変形（強度の $J$ 依存性，Herman--Wallis 効果）が，対角化の中で自動的に現れる．
+その代わり，入力の $D_v$ や $H_v$ を直接は指定できない（\ref{sec:limits}章）．
+線強度は遷移モーメント関数 $\mu_e(r)$ を固有ベクトルで挟んで計算され，Einstein 係数 $A_{ul}$ として出力される．
+
 \subsection{入力の生成}
+\label{sec:duomap}
 同じ \texttt{ElectronicState} から Duo の入力を作る（表\ref{tab:map}）．
 ポテンシャルは方式Bと同じ RKR を 400 点の格子で与える．
 Duo 内部の格子と同じ点にすると 3 次スプラインが失敗するため，それより広く粗い格子にしている．
-結合定数 $X_v$（$A,\lambda,\gamma,o,p,q$）は $X(r)=\sum_k a_k(r-r_e)^k$ とし，振動期待値 $\langle v|X|v\rangle$ が $X_v$ に一致するよう最小二乗で係数を決める．
-Duo が付ける振動量子数は高い $J,v$ で隣の $v$ に入れ替わることがあるため，各 $(J,\pm)$ ブロック内で方式Bの準位とエネルギー順に照合して $v$，$|\Omega|$，e/f を付け直す．Duo の強度しきい値で高い $E''$ の線が落ちないよう，Duo に渡す温度はエネルギー窓に合わせて高く設定する．Duo の出力（ExoMol 形式の \texttt{.states}/\texttt{.trans}）は Einstein 係数から $S\propto A(2J'+1)/\nu^3$ に戻し，方式Bと同じ強度・線形処理に渡す．
+結合定数 $X_v$（$A,\lambda,\gamma,o,p,q$）は $X(r)=\sum_k a_k(r-r_e)^k$（2 次まで）とし，DVR の波動関数による期待値 $\langle v|X|v\rangle$ が $X_v$ に一致するよう最小二乗で係数を決める（\ref{sec:curves}節）．
+Duo のスピン--軌道曲線は $\Sigma=S$ の対角要素 $\langle\Lambda,S,\Sigma{=}S|H_\mathrm{SO}|\Lambda,S,\Sigma{=}S\rangle$ で指定し，他の $\Sigma$ には Wigner--Eckart の定理で拡張される．したがって $A\Lambda S$ を与える．
+Duo のスピン--スピン項の対角要素は $f_\mathrm{SS}[3\Sigma^2-S(S+1)]$ なので，$\tfrac23\lambda[3\Sigma^2-S(S+1)]$ と比べて $f_\mathrm{SS}=\tfrac23\lambda$ とする．
+$\Lambda$ 型二重項の 3 つの曲線は，式(\ref{eq:LD})の 3 項の係数 $o+p+q$，$p+2q$，$q$ にそのまま対応する．
+Duo が付ける振動量子数は高い $J,v$ で隣の $v$ に入れ替わることがあるため，各 $(J,\pm)$ ブロック内で方式Bの準位とエネルギー順に照合して $v$，$|\Omega|$，e/f を付け直す．Duo の強度しきい値で高い $E''$ の線が落ちないよう，Duo に渡す温度はエネルギー窓に合わせて高く設定する．Duo の出力（ExoMol 形式の \texttt{.states}/\texttt{.trans}）は，式(\ref{eq:einstein})を逆に使って Einstein 係数から $S\propto A_{ul}(2J'+1)/\nu^3$ に戻し，方式Bと同じ強度・線形処理に渡す．
 
 \begin{table}[t]
 \centering\small
@@ -86,7 +601,7 @@ Duo が付ける振動量子数は高い $J,v$ で隣の $v$ に入れ替わる�
 \toprule
 定数 & Duo の項目 \\ \midrule
 $T_v,B_v$ & \texttt{poten}（RKR，\texttt{type grid}） \\
-$A$ & \texttt{spin-orbit}，対角要素 $A\Lambda\Sigma$ \\
+$A$ & \texttt{spin-orbit}，$\Sigma=S$ の対角要素 $A\Lambda S$ \\
 $\lambda$ & \texttt{spin-spin}，$f_\mathrm{SS}=\tfrac23\lambda$ \\
 $\gamma$ & \texttt{spin-rot} \\
 $o,p,q$ & \texttt{lambda-opq}$=o+p+q$，\texttt{lambda-p2q}$=p+2q$，\texttt{lambda-q}$=q$ \\
@@ -108,10 +623,44 @@ Duo は自身の格子で零点エネルギーを計算するため，DVR で置
 （$w$ は使う最高準位の古典回転点の半幅）と，回転運動エネルギーに $1+\alpha(r)$ を掛ける Born--Oppenheimer 補正 $\alpha(r)=\sum_k a_k y^k$（Duo の \texttt{bob-rot}）である．
 減衰因子により，フィットに使わない内壁や解離域は変えない．
 データは要求したすべての $v$ と $J=J_\mathrm{min},J_\mathrm{min}+5,\dots$ の全微細構造成分で，下の状態の最低準位を共通の原点にとる．
-ヤコビアンは Duo の有限差分で求め，Levenberg--Marquardt 法で解く．
+残差ベクトル $\mathbf{r}$（方式Bの項値 $-$ Duo の準位）を補正係数 $\mathbf{c}$ について最小化する．
+ヤコビアン $\mathsf{J}=\partial\mathbf{r}/\partial\mathbf{c}$ は Duo を係数ごとに再実行した有限差分で求め，Levenberg--Marquardt 法の更新
+\begin{equation}
+\left(\mathsf{J}^\mathsf{T}\mathsf{J}+\Lambda\,\mathrm{diag}\,\mathsf{J}^\mathsf{T}\mathsf{J}\right)\delta\mathbf{c}=-\mathsf{J}^\mathsf{T}\mathbf{r}
+\end{equation}
+を，残差が減るように減衰パラメータ $\Lambda$ を調整しながら繰り返す．
 Duo 組み込みの FITTING を用いないのは，格子で与えたポテンシャルの全点を変数にすると不定性が大きく，また入力の解析関数形を保ちたいためである．
 
 \section{検証}
+\label{sec:verify}
+\subsection{理論式の数値検証}
+\label{sec:checks}
+\ref{sec:theory}--\ref{sec:vib}章の式が実装で正しく再現されているかを，実装とは独立な解析解と比べて確かめた（表\ref{tab:checks}，\texttt{report/theory\_checks.py}）．
+解析解のある量はすべて丸め誤差の範囲で一致した．
+$\Lambda$ 型二重項は $A/B\to\infty$ で $(p+2q)(J+\frac12)$ に $B/A$ の速さで近づき，場合 (a) の極限式と合う．
+Fortrat 放物線のヘッドとの差は，$m$ が整数に限られることによる．
+
+\begin{table}[t]
+\centering\scriptsize
+\caption{理論式の数値検証．誤差は本パッケージの計算値と解析解の差の最大値（\wn{}）．}\label{tab:checks}
+\begin{tabular}{>{\raggedright}p{0.50\linewidth}p{0.38\linewidth}}
+\toprule
+検証内容 & 結果 \\ \midrule
+$^2\Sigma$，式(\ref{eq:2sigma})，$N\le150$（$D$ を含む） & 1.5e-11 \\
+$^3\Sigma^-$ の $F_2$，式(\ref{eq:3sigma})，$N\le100$ & 3.6e-12 \\
+$^2\Pi$ Hill--Van Vleck，式(\ref{eq:hvv})，$Y=-7.5$，$J\le200.5$ & 3.5e-10 \\
+$^2\Pi_{1/2}$ の $E_e-E_f$，$J=5.5$，$p+2q=0.022$（極限値 $\mp0.132$） & $A/B=10^2$：-0.1273，$10^3$：-0.1316，$10^4$：-0.1320 \\
+$^1\Sigma$--$^1\Sigma$ Hönl--London，$J''=10$（R 11，P 10） & R 11.000000，P 10.000000 \\
+$^1\Pi$--$^1\Sigma$ Hönl--London，$J''=10$（R 12，Q 21，P 9） & R 12.000000，Q 21.000000，P 9.000000 \\
+$^3\Pi$--$^3\Pi$ の和則 $\sum S_\mathrm{rot}=2J'+1$，$J'\le29$（相対誤差） & 1.6e-15 \\
+RKR の幅 $2f$ と Morse の厳密な回転点の幅，$v\le20$（相対誤差） & 2.9e-12 \\
+sinc-DVR と Morse の厳密な $G(v)$，$v\le20$ & 4.8e-10 \\
+$D_0$：式(\ref{eq:Dpert})と Kratzer 式（\Nt{} X，Morse） & 5.7442e-06 と 5.7373e-06 \\
+Fortrat ヘッド $\nu_h-\nu_0$（$B'=1.8$，$B''=1.9$） & 計算 34.200，放物線 34.225 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \subsection{文献値との比較（方式B）}
 入力定数は，\Nt{} の B$^3\Pi_g$ と A$^3\Sigma_u^+$ を Western ら\cite{western}の準位ごとの値，C$^3\Pi_u$ と \Ntp{} を Huber--Herzberg\cite{hh}から取った．
 C 状態の $A=39.2$~\wn{} は Budó による値である．
@@ -249,6 +798,7 @@ CH C--X と CO 第三正帯は振動定数が不足し，RKR から求めた振�
 方式A（Duo）でも同じ入力が使え，AlO，C$_2$ Swan，NO $\gamma$ で方式Bと同じ線の組が得られた．
 
 \section{計算可能な範囲と限界}
+\label{sec:limits}
 表\ref{tab:limits}に実測した計算範囲をまとめる．
 計算時間は Windows 11 上の Python 3.14 による．
 
