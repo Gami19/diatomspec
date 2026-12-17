@@ -8,11 +8,13 @@ name = "CO fourth positive system A1Pi - X1Sigma+"
 source = "Huber & Herzberg (1979), Constants of Diatomic Molecules, via NIST Chemistry WebBook"
 nist_url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Units=SI&Mask=1000"
 nu00_table = 64748.48
-nu00_from_Te = 64748.455
+nu00_from_Te = 64748.511
 Te_upper_table = 65075.77
 placement = "nu00"
-validation = "band origin nu00 from the table; no band-head check"
-notes = ["Vacuum ultraviolet: the default axis is the vacuum wavelength.", "A1Pi is strongly perturbed (note 47)."]
+origin_definition = "zero-line"
+origin_shift = 1.5999
+validation = "Krupenie, The Band Spectrum of Carbon Monoxide, NSRDS-NBS 5 (1966), Table 4 (band origins): rms 2.1 cm-1, max 4.8 cm-1 (42 origins)"
+notes = ["Vacuum ultraviolet: the default axis is the vacuum wavelength.", "A1Pi is strongly perturbed (note 47).", "A: G(v): we, wexe of H&H; weye, weze fitted to the origins of Table 4 of Krupenie, The Band Spectrum of Carbon Monoxide, NSRDS-NBS 5 (1966) because the higher terms of H&H note f are not listed; level spacings from the origins of Table 4", "X: weye = 0.010511, weze = 5.74e-5, note 76"]
 
 [molecule]
 name = "CO fourth positive system A1Pi - X1Sigma+"
@@ -27,6 +29,8 @@ reflection = "+"
 Te     = 0.0
 we     = 2169.81358
 wexe   = 13.28831
+weye   = 0.010511
+weze   = 5.74e-05
 Be     = 1.93128087
 alphae = 0.01750441
 De     = 6.12147e-06
@@ -36,12 +40,22 @@ label = "A1Pi"
 Lambda = 1
 S = 0.0
 [states.A.equilibrium]
-Te     = 65075.7947
+Te     = 65077.3391
 we     = 1518.24
 wexe   = 19.4
+weye   = 0.4691
+weze   = -0.03005
 Be     = 1.6115
 alphae = 0.02325
 De     = 7.33e-06
+[states.A.levels.1]
+T = 67314.1659
+[states.A.levels.2]
+T = 68757.6659
+[states.A.levels.3]
+T = 70170.6659
+[states.A.levels.4]
+T = 71552.3659
 
 [simulation]
 method = "B"

@@ -8,11 +8,13 @@ name = "NO gamma system A2Sigma+ - X2Pi"
 source = "Huber & Herzberg (1979), Constants of Diatomic Molecules, via NIST Chemistry WebBook"
 nist_url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C10102439&Units=SI&Mask=1000"
 nu00_table = 44080.5
-nu00_from_Te = 44140.247
+nu00_from_Te = 44140.083
 Te_upper_table = 43965.7
 placement = "Te"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
-notes = ["Placed with the table Te values (nu00 of the table refers to X2Pi3/2: nu00 + A/2 = 44142.1 agrees with the Te placement, 44140.2, to 2 cm-1). Not validated against band heads.", "X: A_v = 123.26 - 0.1906(v+1/2) - 0.0108(v+1/2)^2, note 84. Te = A_0/2 = 61.581: H&H Te values refer to X2Pi1/2 (the table row lists 2Pi3/2 at 119.82), while the Hamiltonian zero is the Hill-Van Vleck centre A/2 above it"]
+notes = ["Placed with the table Te values (nu00 of the table refers to X2Pi3/2: nu00 + A/2 = 44142.1 agrees with the Te placement, 44140.2, to 2 cm-1). Not validated against band heads.", "X: G(v), B_v of Engleman et al. 1970 (v <= 16, notes 85 and 86); A_v = 123.26 - 0.1906(v+1/2) - 0.0108(v+1/2)^2, note 84. Te = A_0/2 = 61.581: H&H Te values refer to X2Pi1/2 (the table row lists 2Pi3/2 at 119.82), while the Hamiltonian zero is the Hill-Van Vleck centre A/2 above it"]
 
 [molecule]
 name = "NO gamma system A2Sigma+ - X2Pi"
@@ -24,10 +26,13 @@ Lambda = 1
 S = 0.5
 [states.X.equilibrium]
 Te     = 61.581
-we     = 1904.04
-wexe   = 14.1
-Be     = 1.72016
-alphae = 0.0182
+we     = 1904.405
+wexe   = 14.187
+weye   = 0.024
+weze   = -0.00093
+Be     = 1.70427
+alphae = 0.01728
+gammae = -3.7e-05
 De     = 1.023e-05
 A      = [123.26, -0.1906, -0.0108]
 

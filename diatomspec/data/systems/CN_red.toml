@@ -11,6 +11,8 @@ nu00_table = 9117.38
 nu00_from_Te = 9117.384
 Te_upper_table = 9245.28
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["A: A_v = -52.64 + 0.0365 v + 0.0086 v^2 (note 15, Poletto & Rigutti 1965), rewritten in powers of (v+1/2)", "X: gamma_0 = +0.00725, note 14"]
 

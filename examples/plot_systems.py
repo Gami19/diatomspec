@@ -26,8 +26,10 @@ for ax, s in zip(axs.flat, lst):
     ax.set_xlim(*s["range"])
 for ax in list(axs.flat)[len(lst):]:
     ax.axis("off")
-fig.suptitle("diatomspec built-in emission systems (method B, T_rot = 2000 K, T_vib = 4000 K; "
+fig.suptitle("diatomspec built-in emission systems (method B, T_rot = 2000 K, 300 K for H2, T_vib = 4000 K; "
              "wavelength in air / nm, CO 4th positive in vacuum)", fontsize=11)
-fig.tight_layout()
+fig.tight_layout(rect=(0, 0, 1, 0.985))
 fig.savefig(out, dpi=110)
+fig.suptitle("")
+fig.savefig(out.parents[1] / "report" / "fig" / "systems.pdf")
 print(out)

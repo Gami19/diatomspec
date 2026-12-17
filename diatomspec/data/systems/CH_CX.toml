@@ -11,8 +11,10 @@ nu00_table = 31778.1
 nu00_from_Te = 31778.061
 Te_upper_table = 31801.5
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
-notes = ["C is strongly anharmonic: the RKR/DVR levels differ from G(v) by ~20 cm-1, so the Franck-Condon factors are approximate (level energies use G(v)).", "C is predissociated (note 12).", "C: gamma ~ +0.05, note 8; weze = -3.957, note 7", "X: A = +27.95, note 23"]
+notes = ["C is strongly anharmonic: the RKR/DVR levels differ from G(v) by ~20 cm-1, so the Franck-Condon factors are approximate (level energies use G(v)).", "C is predissociated (note 12).", "C: gamma ~ +0.05, note 8; weze = -3.957, note 7; B_v terms +0.0258(v+1/2)^2 - 0.023(v+1/2)^3, note 10", "X: A = +27.95, note 23"]
 
 [molecule]
 name = "CH C2Sigma+ - X2Pi (314 nm)"
@@ -46,6 +48,10 @@ Be     = 14.603
 alphae = 0.7185
 De     = 0.001555
 gamma  = 0.05
+[states.C.levels.0]
+B = 14.247325
+[states.C.levels.1]
+B = 13.505675
 
 [simulation]
 method = "B"

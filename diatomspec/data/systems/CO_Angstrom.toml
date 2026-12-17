@@ -8,11 +8,13 @@ name = "CO Angstrom system B1Sigma+ - A1Pi"
 source = "Huber & Herzberg (1979), Constants of Diatomic Molecules, via NIST Chemistry WebBook"
 nist_url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Units=SI&Mask=1000"
 nu00_table = 22171.35
-nu00_from_Te = 22167.705
+nu00_from_Te = 22167.648
 Te_upper_table = 86945.2
 placement = "nu00"
-validation = "band origin nu00 from the table; no band-head check"
-notes = ["A1Pi is strongly perturbed (note 47); the listed nu00(B-A) is not deperturbed (note 20).", "B v=0 breaks off above J=37 (note 33)."]
+origin_definition = "zero-line"
+origin_shift = -1.5999
+validation = "Krupenie, The Band Spectrum of Carbon Monoxide, NSRDS-NBS 5 (1966), Table 6 (band heads): rms 0.020 nm, max 0.040 nm (8 values)"
+notes = ["A1Pi is strongly perturbed (note 47); the listed nu00(B-A) is not deperturbed (note 20).", "B v=0 breaks off above J=37 (note 33).", "A: G(v): we, wexe of H&H; weye, weze fitted to the origins of Table 4 of Krupenie, The Band Spectrum of Carbon Monoxide, NSRDS-NBS 5 (1966) because the higher terms of H&H note f are not listed; level spacings v=1-5 from the observed B-A origins of Table 6 (v=6 from Table 4)"]
 
 [molecule]
 name = "CO Angstrom system B1Sigma+ - A1Pi"
@@ -26,9 +28,23 @@ S = 0.0
 Te     = 65075.77
 we     = 1518.24
 wexe   = 19.4
+weye   = 0.4691
+weze   = -0.03005
 Be     = 1.6115
 alphae = 0.02325
 De     = 7.33e-06
+[states.A.levels.1]
+T = 67319.0968
+[states.A.levels.2]
+T = 68761.0968
+[states.A.levels.3]
+T = 70174.0968
+[states.A.levels.4]
+T = 71551.2968
+[states.A.levels.5]
+T = 72894.0968
+[states.A.levels.6]
+T = 74202.0968
 
 [states.B]
 label = "B1Sigma+"
@@ -36,7 +52,7 @@ Lambda = 0
 S = 0.0
 reflection = "+"
 [states.B.equilibrium]
-Te     = 86948.845
+Te     = 86947.3019
 we     = 2112.7
 wexe   = 15.22
 Be     = 1.9612

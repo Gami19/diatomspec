@@ -11,6 +11,8 @@ nu00_table = 43226.74
 nu00_from_Te = 43226.742
 Te_upper_table = 43239.44
 placement = "nu00"
+origin_definition = "zero-line"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = []
 

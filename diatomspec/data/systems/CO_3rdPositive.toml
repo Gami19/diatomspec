@@ -8,11 +8,13 @@ name = "CO third positive system b3Sigma+ - a3Pi"
 source = "Huber & Herzberg (1979), Constants of Diatomic Molecules, via NIST Chemistry WebBook"
 nist_url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Units=SI&Mask=1000"
 nu00_table = 35358.5
-nu00_from_Te = 35358.835
+nu00_from_Te = 35358.84
 Te_upper_table = 83814.0
 placement = "nu00"
-validation = "band origin nu00 from the table; no band-head check"
-notes = ["b: Te bracketed in H&H; only v=0,1 observed (note 38); deperturbed constants of Stepanov (note 37). Only we is known, so the RKR potential and the Franck-Condon factors are approximate", "a: A_v = 41.53 - 0.14(v+1/2) - 0.009(v+1/2)^2, note 69"]
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
+validation = "Krupenie, The Band Spectrum of Carbon Monoxide, NSRDS-NBS 5 (1966), Table 13 (lowest-frequency heads; T(v'=1) fitted to this table): rms 0.014 nm, max 0.019 nm (10 values)"
+notes = ["b: Te bracketed in H&H; only v=0,1 observed (note 38); deperturbed constants of Stepanov (note 37), except the effective B_0 = 1.89 of Dieke & Mauchly (note 37) and the v=1 term value, raised by 12.5 cm-1 to fit the 1-2...1-5 heads of Krupenie's Table 13. Only we is known, so the RKR potential and the Franck-Condon factors are approximate", "a: A_v = 41.53 - 0.14(v+1/2) - 0.009(v+1/2)^2, note 69; weye = -0.045, weze = 0.0025, note 70; gammae = -0.000041, note 72"]
 
 [molecule]
 name = "CO third positive system b3Sigma+ - a3Pi"
@@ -26,8 +28,11 @@ S = 1.0
 Te     = 48686.7
 we     = 1743.41
 wexe   = 14.36
+weye   = -0.045
+weze   = 0.0025
 Be     = 1.69124
 alphae = 0.01904
+gammae = -4.1e-05
 De     = 6.36e-06
 A      = [41.53, -0.14, -0.009]
 
@@ -37,10 +42,14 @@ Lambda = 0
 S = 1.0
 reflection = "+"
 [states.b.equilibrium]
-Te     = 83813.665
+Te     = 83813.6595
 we     = 2199.3
 Be     = 1.986
 alphae = 0.042
+[states.b.levels.0]
+B = 1.89
+[states.b.levels.1]
+T = 87125.1095
 
 [simulation]
 method = "B"

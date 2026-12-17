@@ -46,7 +46,7 @@ python -m diatomspec.gui --system OH_AX
 python -m diatomspec.gui examples/n2_sps.toml
 ```
 
-- 発光系ライブラリの 23 系を選ぶか、TOML の入力ファイルを開いて計算します。
+- 発光系ライブラリの 33 系を選ぶか、TOML の入力ファイルを開いて計算します。
 - 回転温度、振動温度、線幅、範囲を変えると、グラフがすぐに更新されます（線リストは計算し直しません）。v′、v″、J の上限を変えたときは「線リストを計算」を押します。
 - 実測スペクトル（2列のテキストまたは CSV）を重ね、残差を表示できます。倍率と一定のベースラインは最小二乗で自動調整します。
 - 「実測とフィット」タブで、複数の発光系を同時にフィットし、系ごとの成分に分けて表示できます（v1.0.0 には含まれません。下の「実測スペクトルのフィッティング」を参照）。
@@ -172,7 +172,7 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 
 ## 発光系ライブラリ（名前で呼び出し）
 
-主要な二原子分子の発光系 23 種の定数を [diatomspec/data/systems](diatomspec/data/systems) にまとめてあり、名前で呼び出して計算できます。
+主要な二原子分子の発光系 33 種の定数を [diatomspec/data/systems](diatomspec/data/systems) にまとめてあり、名前で呼び出して計算できます。
 
 ```python
 from diatomspec import systems
@@ -200,11 +200,27 @@ python -m diatomspec --system NH_AX --T-rot 3000 --fwhm 0.05 --plot nh.png
 | O₂ / O₂⁺ | `O2_SchumannRunge`（B–X）、`O2p_FNS`（b–a） |
 | NH | `NH_AX` |
 | AlO | `AlO_BX` |
+| CO⁺ | `COp_CometTail`（A–X、comet-tail）、`COp_1stNegative`（B–X） |
+| H₂ | `H2_Fulcher`（d–a、Q 枝のみ） |
+| BH / SiH | `BH_AX`（433 nm）、`SiH_AX`（414 nm） |
+| SiO / PN | `SiO_AX`、`PN_AX`（紫外） |
+| MgO | `MgO_BX`（500 nm） |
+| AlCl / BCl | `AlCl_AX`（261 nm）、`BCl_AX`（272 nm） |
 
-- **定数の出典**：N₂ の 2 系・N₂⁺ FNS・OH・CN violet は `examples/` の詳しい入力（v ごとの定数）をそのまま使っています。残りの 18 系は [tools/build_systems.py](tools/build_systems.py) が NIST WebBook の Huber–Herzberg の表（[tools/nist_diatomic.py](tools/nist_diatomic.py) で取得）から生成したもので、スピン–軌道定数 A、λ、γ、Λ型二重項 q は表の脚注から手で写し、各ファイルの `[system].notes` に脚注番号を書いてあります。
-- **位置の決め方**：上の状態の v=0 は、表に載っている測定値の帯原点 ν₀₀ に合わせています。Te から計算した ν₀₀ との差（転記の検算）は各ファイルの `nu00_from_Te` にあり、15 系で 1 cm⁻¹ 以内でした。例外は CH B–X（B 状態の定数が不確か）、CO Ångström（表の ν₀₀ が摂動補正前）、NO の 2 系（表の ν₀₀ の原点が X²Π₃/₂ のため、Te から配置）です。
-- **検証の程度**：文献のバンドヘッドと照合済みなのは N₂ SPS/FPS、N₂⁺ FNS、OH A–X、CN violet だけです。他の 18 系は ν₀₀ の検算のみで、平衡定数から計算しているため、高い v や J では 0.1 nm 程度以上ずれることがあります。各系の注意点（摂動・前期解離・入れていない項）は `[system].notes` を見てください。
-- CO⁺ は NIST のページに定数表がなかったため含めていません。H₂ はリュードベリ状態が強く結合していて有効ハミルトニアンの精度が出ないため含めていません。
+- **定数の出典**：N₂ の 2 系・N₂⁺ FNS・OH・CN violet は `examples/` の詳しい入力（v ごとの定数）をそのまま使っています。残りの 28 系は [tools/build_systems.py](tools/build_systems.py) が NIST WebBook の Huber–Herzberg の表（[tools/nist_diatomic.py](tools/nist_diatomic.py) で取得）から生成したもの（CO⁺ だけは WebBook に表がないため書籍 p.170 から転記）で、スピン–軌道定数 A、λ、γ、Λ型二重項 q は表の脚注から手で写し、各ファイルの `[system].notes` に脚注番号を書いてあります。 高次の振動・回転項も脚注にしかないため、同じく手で加えています。WebBook 側の誤り・欠落（CO A¹Π の高次項、H₂ d の De、MgO B の Te、BH のΛ型二重項）は、書籍の紙面を見て直しました。
+- **位置の決め方**：上の状態の v=0 は、表の測定値の帯原点 ν₀₀ に合わせています。一重項と H₂ の ν₀₀ は −BΛ² を含む「ゼロ線」の定義（書籍の序文 p. x）なので、その分（`origin_shift`）を補正しています。多重項は Hill–Van Vleck 式の原点です。Te から計算した ν₀₀ との差（転記の検算）は各ファイルの `nu00_from_Te` にあります。1 cm⁻¹ を超えるのは CH B–X（B 状態の定数が不確か）、CO Ångström（表の ν₀₀ が摂動補正前）、NO の 2 系（表の ν₀₀ の原点が X²Π₃/₂ のため、Te から配置）です。
+- **検証の程度**：文献値と照合済みなのは 11 系です。詳細入力の 5 系に加えて、次の 6 系を [tools/check_heads.py](tools/check_heads.py) で照合できます。残りの 22 系は ν₀₀ の検算のみで、高い v や J では 0.1 nm 程度以上ずれることがあります。各系の注意点（摂動・前期解離・入れていない項）は `[system].notes` を見てください。
+
+  | 系 | 照合先 | 差 |
+  |---|---|---|
+  | `CO_Angstrom` | Krupenie (1966) の帯頭 8 本 | rms 0.020 nm、最大 0.040 nm（A 状態の準位間隔は同じ表の帯原点から） |
+  | `CO_3rdPositive` | 同 10 本 | rms 0.014 nm、最大 0.019 nm（v′=1 の位置はこの表に合わせた） |
+  | `CO_4thPositive` | 同 帯原点 42 個 | rms 2.1 cm⁻¹、最大 4.8 cm⁻¹（A 状態の準位間隔は同じ表から） |
+  | `COp_CometTail` | 同 帯頭 17 本 | rms 0.030 nm、最大 0.081 nm（A = −122.0 cm⁻¹ はこの表に合わせた。書籍の値は −117.5） |
+  | `COp_1stNegative` | 同 18 本 | rms 0.012 nm、最大 0.035 nm |
+  | `H2_Fulcher` | 2-2 帯の Q 線 4 本（Crosswhite 1972、Anguš 2012 の引用） | rms 0.021 nm、最大 0.034 nm |
+- **H₂ Fulcher-α**：d³Πu⁻ から出る Q 枝だけを計算します（入力の `delta_N = [0]`）。R・P 枝は d³Πu⁺ が e³Σu⁺ と強く結合していて位置が合わないため、出力しません。実測スペクトルには R・P 枝や他の H₂ の線も現れます。また `T_rot` は d 状態の回転温度で、ガス温度そのものではありません。
+- **v1.0.0 からの修正**：v1.0.0 の `CO_Angstrom`、`CO_4thPositive`、`CO_3rdPositive`、`C2_Phillips`、`C2_DeslandresDAzambuja`、`O2_SchumannRunge`、`NO_gamma`、`NO_beta`、`CH_CX` には、高次項の欠落または帯原点の定義の取り違えによるずれがありました。大きいのは O₂ Schumann–Runge の高い v″（v″=14 で約 56 cm⁻¹ ≈ 0.6 nm）と CO Ångström の (0,3) 帯（約 0.7 nm）です。
 
 ![built-in systems](docs/systems_overview.png)
 
@@ -295,7 +311,7 @@ Duo の準位を方式Bの項値に合わせるように、各状態の曲線を
 - FCF は回転なし（J = 0）の波動関数から計算しています（Herman–Wallis 効果なし）。
 - 一次の RKR です。高次の Dunham 項が大きい状態では、DVR の振動準位が G(v) から数 cm⁻¹ ずれることがあります（線位置は定数から直接計算するので影響しません）。
 - 二原子分子のみに対応しています。
-- 発光系ライブラリの 23 系のうち、文献のバンドヘッドと照合したのは詳細な入力例がある 5 系だけです。残りの 18 系は帯原点 ν₀₀ の検算までです。
+- 発光系ライブラリの 33 系のうち、文献の帯頭・帯原点・線と照合したのは 11 系です。残りの 22 系は帯原点 ν₀₀ の検算までです。
 - 方式A：A_D、λ_D、γ_D、p_D、q_D などの D 項は Duo に渡していません。高Jでは Duo の振動基底を Jmax に応じて自動で増やすため、計算時間が延びます（SPS を J≤150 で約8分、J≤60 なら数十秒）。v ごとの振動エネルギーの精度は、RKR ポテンシャルの精度で決まります。
 - 多数の行列を Python で組み立てているため、Jmax が大きく多数のバンドを含む計算では数十秒かかります。
 

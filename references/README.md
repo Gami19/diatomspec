@@ -18,6 +18,8 @@ diatomspec の実装、入力例の定数、検証に使った文献とリンク
 | `NIST_WebBook_N2plus_constants.html` | 同、N₂⁺ | https://webbook.nist.gov/cgi/cbook.cgi?ID=C13966046&Mask=1000 |
 | `NIST_WebBook_OH_constants.html` | 同、OH | https://webbook.nist.gov/cgi/cbook.cgi?ID=C3352576&Mask=1000 |
 | `NIST_WebBook_CN_constants.html` | 同、CN | https://webbook.nist.gov/cgi/cbook.cgi?ID=C2074875&Units=SI&Mask=1000 |
+| `Krupenie1966_NSRDS-NBS5_CO.pdf` | Krupenie、CO と CO⁺ の帯スペクトル（帯頭・帯原点の表。Table 4、6、13、30、32 を照合に使用） | https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds5.pdf |
+| `Angus2012_WDS_H2_Fulcher.pdf` | M. Anguš ほか、H₂ Fulcher-α 2-2 帯の Q 線の波長（Table 1、Crosswhite 1972 の引用） | https://physics.mff.cuni.cz/wds/proc/pdf12/WDS12_218_f2_Angus.pdf |
 
 ## 0. 発光系ライブラリ（diatomspec/data/systems）
 
@@ -37,6 +39,8 @@ NIST Chemistry WebBook の「Constants of diatomic molecules」（Huber & Herzbe
 | NO | 同 "nitric oxide" |
 | NH | 同 "imidogen" |
 | AlO | 同 "aluminum monoxide" |
+| BH、SiH、SiO、PN、MgO、AlCl、BCl、H₂ | 分子ごとのページ（URL は各 TOML の `nist_url`） |
+| CO⁺ | WebBook に表がないため、書籍 p.170–171 から転記（`tools/build_systems.py` の `TABLES`） |
 
 各系で使った脚注（A、λ、γ、q などの出典）は TOML の `[system].notes` に書いてあります。
 

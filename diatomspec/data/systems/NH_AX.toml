@@ -11,6 +11,8 @@ nu00_table = 29776.76
 nu00_from_Te = 29776.803
 Te_upper_table = 29807.4
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["A: A(v=0,1) = -34.79, note 12", "X: 'true' spin constants of Veseth 1972, note 25"]
 

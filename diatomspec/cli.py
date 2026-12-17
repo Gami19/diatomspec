@@ -17,6 +17,7 @@ def compute_rows(cfg: dict, method: str | None = None):
     rows = []
     method = str(sim.get("method", "B")) if method is None else method
     for t in sim.get("transitions", []):
+        first = len(rows)
         spec = BandSpec(
             upper=t["upper"], lower=t["lower"],
             v_upper=list(t["v_upper"]), v_lower=list(t["v_lower"]),
@@ -50,6 +51,9 @@ def compute_rows(cfg: dict, method: str | None = None):
                       f"({duo_report['n_data']} levels)")
         else:
             raise ValueError(f"unknown method {method!r} (use 'B' or 'A')")
+        if t.get("delta_N") is not None:   # keep only these N' - N'' (nominal N)
+            keep = {int(n) for n in t["delta_N"]}
+            rows[first:] = [r for r in rows[first:] if round(r["N_u"] - r["N_l"]) in keep]
     return mol, rows
 
 

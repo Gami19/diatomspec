@@ -11,6 +11,8 @@ nu00_table = 9015.57
 nu00_from_Te = 9015.575
 Te_upper_table = 9166.95
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["A is perturbed by B2Sigma_u+ (not modelled).", "A: A(v=2,3) = -74.62, note 21 (Colbourn & Douglas 1977)", "X: gamma(v=0,1) = 0.0083, note 27"]
 

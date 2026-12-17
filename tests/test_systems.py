@@ -23,7 +23,42 @@ class TestSystems(unittest.TestCase):
                 t = cfg["simulation"]["transitions"][0]
                 up, lo = mol.states[t["upper"]], mol.states[t["lower"]]
                 nu00 = up.constants(0)["T"] - lo.constants(0)["T"]
-                self.assertAlmostEqual(nu00, sy["nu00_table"], delta=0.01)
+                self.assertAlmostEqual(nu00 - sy["origin_shift"], sy["nu00_table"], delta=0.01)
+                if sy["origin_definition"] == "zero-line":   # H&H p. x: nu00 contains -B Lambda^2
+                    shift = (up.constants(0)["B"] * up.Lambda ** 2
+                             - lo.constants(0)["B"] * lo.Lambda ** 2)
+                    self.assertAlmostEqual(sy["origin_shift"], shift, delta=1e-3)
+
+    def test_published_heads(self):
+        """Band heads, origins and lines of tools/check_heads.py."""
+        import pathlib
+        import sys
+        tools = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+        sys.path.insert(0, tools)
+        try:
+            import check_heads
+        finally:
+            sys.path.remove(tools)
+        for key, limit in (("CO_Angstrom", 0.05), ("CO_3rdPositive", 0.03),
+                           ("COp_CometTail", 0.1), ("COp_1stNegative", 0.04),
+                           ("CO_4thPositive", 5.0), ("H2_Fulcher", 0.04)):
+            with self.subTest(system=key):
+                self.assertLess(check_heads.summary(key)[2], limit)
+
+    def test_lambda_doubling(self):
+        from diatomspec.hamiltonian import solve_J
+        # SiH X2Pi1/2, J=1/2: f above e by 0.0978 cm-1; BH A1Pi: e above f by 0.03755 J(J+1)
+        for key, state, J, ref in (("SiH_AX", "X", 0.5, -0.0978), ("BH_AX", "A", 5, 1.1265)):
+            st = molecule_from_dict(systems.load_system(key)).states[state]
+            e = {l.ef: l.energy for l in solve_J(st, 0, st.constants(0), J)[1]}
+            self.assertAlmostEqual(e["e"] - e["f"], ref, delta=0.002)
+
+    def test_delta_N(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            r = systems.simulate("H2_Fulcher", v_upper=[0], v_lower=[0])
+        self.assertTrue(r["lines"])
+        self.assertEqual({round(l["N_u"] - l["N_l"]) for l in r["lines"]}, {0})
 
     def test_every_system_runs(self):
         for s in systems.list_systems():

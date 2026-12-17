@@ -11,6 +11,8 @@ nu00_table = 25698.2
 nu00_from_Te = 25527.955
 Te_upper_table = 26044.0
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["B v=0 breaks off above N'=15 (predissociation, note 15): Jmax is kept at 15.", "Only v'=0 is included: the B potential is very shallow.", "B: gamma_0 = -0.0285 (note 15); B1 = 11.160 (note 16); B-state constants are bracketed (uncertain) in H&H", "X: A = +27.95, note 23"]
 

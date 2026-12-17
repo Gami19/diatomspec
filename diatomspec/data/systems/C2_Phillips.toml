@@ -11,6 +11,8 @@ nu00_table = 8268.16
 nu00_from_Te = 8268.156
 Te_upper_table = 8391.0
 placement = "nu00"
+origin_definition = "zero-line"
+origin_shift = 1.605
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["A: Delta nu_ef = -0.00023 J(J+1), note 20"]
 
@@ -43,7 +45,7 @@ Lambda = 1
 S = 0.0
 gu = "u"
 [states.A.equilibrium]
-Te     = 8391.0042
+Te     = 8392.6092
 we     = 1608.35
 wexe   = 12.078
 weye   = -0.01

@@ -11,6 +11,8 @@ nu00_table = 16666.74
 nu00_from_Te = 16666.865
 Te_upper_table = 49552.0
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["Spin splitting of b4Sigma_g- (epsilon = 0.1487, note 15) is not included.", "a: A_0...A_6 = -47.79 ... -48.01, note 24"]
 

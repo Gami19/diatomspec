@@ -11,6 +11,8 @@ nu00_table = 23217.5
 nu00_from_Te = 23217.493
 Te_upper_table = 23189.8
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["Lambda doubling of X2Pi (about 0.038 N(N+1)) is not included.", "nu00 refers to the zero points of the Hill-Van Vleck formulae (note 4).", "A: A = -1.02, note 19", "X: A = +27.95, note 23"]
 

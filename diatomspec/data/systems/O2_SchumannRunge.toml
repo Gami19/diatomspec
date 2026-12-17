@@ -11,8 +11,10 @@ nu00_table = 49358.15
 nu00_from_Te = 49358.148
 Te_upper_table = 49793.28
 placement = "nu00"
+origin_definition = "hill-van-vleck"
+origin_shift = 0.0
 validation = "band origin nu00 from the table; no band-head check"
-notes = ["Emission from low v' to high v''; B is predissociated above v=2 (note 44).", "B: lambda = 1.5, -gamma ~ 0.04 at low v, note 43", "X: lambda_0, gamma_0 of Johns & Lepard 1975, note 70"]
+notes = ["Emission from low v' to high v''; B is predissociated above v=2 (note 44).", "B: lambda = 1.5, -gamma ~ 0.04 at low v, note 43", "X: weze = -0.001273, note 69; B_v terms +0.0000641(v+1/2)^2 - 2.85e-6(v+1/2)^3, note 71; lambda_0, gamma_0 of Johns & Lepard 1975, note 70"]
 
 [molecule]
 name = "O2 Schumann-Runge system B3Sigma_u- - X3Sigma_g-"
@@ -31,11 +33,46 @@ Te     = 0.0
 we     = 1580.193
 wexe   = 11.981
 weye   = 0.04747
+weze   = -0.001273
 Be     = 1.4376766
 alphae = 0.01593
 De     = 4.839e-06
 lambda = 1.9847511
 gamma  = -0.00842536
+[states.X.levels.5]
+B = 1.3515265
+[states.X.levels.6]
+B = 1.3360571
+[states.X.levels.7]
+B = 1.3206049
+[states.X.levels.8]
+B = 1.3051526
+[states.X.levels.9]
+B = 1.2896831
+[states.X.levels.10]
+B = 1.2741794
+[states.X.levels.11]
+B = 1.2586243
+[states.X.levels.12]
+B = 1.2430008
+[states.X.levels.13]
+B = 1.2272918
+[states.X.levels.14]
+B = 1.21148
+[states.X.levels.15]
+B = 1.1955486
+[states.X.levels.16]
+B = 1.1794803
+[states.X.levels.17]
+B = 1.163258
+[states.X.levels.18]
+B = 1.1468647
+[states.X.levels.19]
+B = 1.1302832
+[states.X.levels.20]
+B = 1.1134965
+[states.X.levels.21]
+B = 1.0964875
 
 [states.B]
 label = "B3Sigma_u-"
@@ -44,7 +81,7 @@ S = 1.0
 gu = "u"
 reflection = "-"
 [states.B.equilibrium]
-Te     = 49793.2821
+Te     = 49793.282
 we     = 709.31
 wexe   = 10.65
 weye   = -0.139

@@ -11,6 +11,8 @@ nu00_table = 25969.19
 nu00_from_Te = 25969.743
 Te_upper_table = 34261.3
 placement = "nu00"
+origin_definition = "zero-line"
+origin_shift = 0.1694
 validation = "band origin nu00 from the table; no band-head check"
 notes = ["The C-state Delta G and B_v curves are irregular (note 11).", "A: Delta nu_ef = -0.00023 J(J+1), note 20"]
 
@@ -43,7 +45,7 @@ Lambda = 1
 S = 0.0
 gu = "g"
 [states.C.equilibrium]
-Te     = 34260.7467
+Te     = 34260.9162
 we     = 1809.1
 wexe   = 15.81
 Be     = 1.7834
