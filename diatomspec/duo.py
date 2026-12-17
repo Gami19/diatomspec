@@ -114,9 +114,9 @@ def _poly_block(head: str, name: str, lines: list[str], coef: list[float],
 
 
 def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: str,
-                npoints: int = 501, extra_v: int = 3, energy_window: float | None = None,
+                npoints: int = 501, extra_v: int | None = None, energy_window: float | None = None,
                 freq_window: tuple[float, float] | None = None,
-                temperature: float = 300.0, coupling_degree: int = 2,
+                temperature: float | None = None, coupling_degree: int = 2,
                 shifts: dict[str, float] | None = None,
                 pec_corr: dict[str, list[float]] | None = None,
                 bobrot: dict[str, list[float]] | None = None,
@@ -147,7 +147,18 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
     half = up.half_integer_J
     jmin = 0.5 if half else 0.0
     jmax = spec.Jmax + 1 if jmax is None else jmax
-    vmax_c = [max(vu) + extra_v, max(vl) + extra_v]
+    def n_extra(st):
+        # The contracted basis consists of J=0 vibrational functions. At high J
+        # the effective potential moves the levels outward and up by ~B J(J+1),
+        # so enough higher functions must be kept: roughly half the rotational
+        # energy expressed in vibrational quanta, plus a margin of 3.
+        if extra_v is not None:
+            return extra_v
+        c = st.equilibrium
+        we = float(np.atleast_1d(c.get("we", 0.0) or 0.0)[0]) or 1000.0
+        Be = st.constants(0)["B"]
+        return int(math.ceil(0.5 * Be * jmax * (jmax + 1) / we)) + 3
+    vmax_c = [max(vu) + n_extra(up), max(vl) + n_extra(lo)]
     homo = mol.homonuclear
     txt = [f"(diatomspec: method A input for {mol.name})",
            f"atoms {atoms[0]} {atoms[1]}",
@@ -233,9 +244,28 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
     T0l = lo.constants(0)["T"]
     span_u = curves[up.name].Evib[max(vu)] - curves[up.name].Evib[0]
     span_l = curves[lo.name].Evib[max(vl)] - curves[lo.name].Evib[0]
-    erot = 3.0 * max(up.constants(0)["B"], lo.constants(0)["B"]) * jmax * (jmax + 1)
-    ewin = energy_window or (max(T0u, T0l) - min(T0u, T0l) + span_u + span_l + erot + 5000)
+    # Energy windows (relative to Duo's zero = lowest level of both states):
+    # only the levels that can belong to the requested v of each state enter
+    # the intensity calculation, which keeps the run time low although the
+    # contracted basis may contain many more vibrational functions.
+    def erot(st):
+        c = st.constants(0)
+        fs = abs(c.get("A", 0.0)) * st.Lambda * st.S + 4 * abs(c.get("lambda", 0.0))
+        return 1.05 * c["B"] * jmax * (jmax + 1) + fs + 2000.0
+    e0 = min(T0u, T0l)
+    lo_win = (T0l - e0 - 2000.0, T0l - e0 + span_l + erot(lo))
+    up_win = (T0u - e0 - 2000.0, T0u - e0 + span_u + erot(up))
+    if energy_window:
+        lo_win = up_win = (-0.001, energy_window)
+    lo_win = (max(-0.001, lo_win[0]), lo_win[1])
+    up_win = (max(-0.001, up_win[0]), up_win[1])
+    ewin = max(lo_win[1], up_win[1])
     fw = freq_window or (0.0, ewin)
+    if temperature is None:
+        # Duo's temperature only enters its intensity threshold (intensities are
+        # rebuilt here from the Einstein A). Choose it so that exp(-E''/kT) stays
+        # above ~exp(-15) over the whole energy window and no line is dropped.
+        temperature = max(3000.0, ewin / (0.6950348 * 15.0))
     txt += ["INTENSITY", "  absorption", "  thresh_intens 1e-60", "  thresh_line 1e-60",
             "  thresh_einstein 1e-60",
             f"  temperature {temperature:g}", f"  linelist {linelist}"]
@@ -243,7 +273,8 @@ def build_input(mol: Molecule, spec: BandSpec, *, atoms: list[str], linelist: st
         txt.append("  states-only")
     txt += [
             f"  J, {jmin:g}, {jmax:g}", f"  freq-window {fw[0]:g}, {fw[1]:g}",
-            f"  energy low -0.001, {ewin:g}, upper -0.001, {ewin:g}", "END", ""]
+            f"  energy low {lo_win[0]:g}, {lo_win[1]:g}, upper {up_win[0]:g}, {up_win[1]:g}",
+            "END", ""]
     return "\n".join(txt), info
 
 
@@ -297,6 +328,49 @@ def read_trans(path):
     return data[:, 0].astype(int), data[:, 1].astype(int), data[:, 2]
 
 
+def reassign_vibration(mol: Molecule, states: dict, name: str, vmax: int) -> int:
+    """Relabel v (and |Omega|, e/f) of Duo levels of one electronic state.
+
+    Duo labels v by the largest contribution of its contracted vibrational
+    basis, which becomes unreliable at high J and v (fine-structure components
+    are given to a neighbouring v). Within each (J, parity) block the levels are
+    instead matched by energy rank to the method-B levels of v = 0..vmax+1.
+    Levels beyond that range get v = -1. Returns the number of changed labels.
+    """
+    from .hamiltonian import solve_J
+    st = mol.states[name]
+    groups: dict = {}
+    for i, s in states.items():
+        if s["state"] == st.label:
+            groups.setdefault((s["J"], s["parity"]), []).append(i)
+    vlist = []
+    for v in range(vmax + 2):
+        try:
+            vlist.append((v, st.constants(v)))
+        except Exception:
+            break
+    changed = 0
+    for (J, par), ids in groups.items():
+        p = 1 if par == "+" else -1
+        ref = []
+        for v, c in vlist:
+            _, lv = solve_J(st, v, c, J)
+            ref += [(l.energy, v, l) for l in lv if l.parity == p]
+        ref.sort(key=lambda t: t[0])
+        ids.sort(key=lambda i: states[i]["E"])
+        for k, i in enumerate(ids):
+            s = states[i]
+            if k < len(ref):
+                _, v, l = ref[k]
+                new = dict(v=v, Omega=float(l.omega), ef=l.ef, F=l.F, N=l.N, idx=l.idx)
+            else:
+                new = dict(v=-1)
+            if new["v"] != s["v"]:
+                changed += 1
+            s.update(new)
+    return changed
+
+
 def lines_from_duo(mol: Molecule, spec: BandSpec, wd, linelist: str,
                    info: dict) -> list[dict]:
     """Convert Duo .states/.trans into method-B style rows.
@@ -308,6 +382,8 @@ def lines_from_duo(mol: Molecule, spec: BandSpec, wd, linelist: str,
     st = read_states(wd / f"{linelist}.states")
     up, lo = mol.states[spec.upper], mol.states[spec.lower]
     lab = {up.label: up, lo.label: lo}
+    info["relabelled"] = {up.name: reassign_vibration(mol, st, up.name, max(spec.v_upper)),
+                          lo.name: reassign_vibration(mol, st, lo.name, max(spec.v_lower))}
 
     def resolve(name):
         for k, s in lab.items():
@@ -345,10 +421,11 @@ def lines_from_duo(mol: Molecule, spec: BandSpec, wd, linelist: str,
         Srel = Aein * (2 * s1["J"] + 1) / nu ** 3
         rows.append(dict(
             upper=up.name, v_u=s1["v"], J_u=s1["J"], p_u=s1["parity"], ef_u=s1["ef"],
-            F_u=None, idx_u=None, Omega_u=abs(s1["Omega"]), N_u=None,
+            F_u=s1.get("F"), idx_u=s1.get("idx"), Omega_u=abs(s1["Omega"]), N_u=s1.get("N"),
             E_u=s1["E"], E_u_rot=s1["E"] - emin[(s1["state"], s1["v"])],
             lower=lo.name, v_l=s2["v"], J_l=s2["J"], p_l=s2["parity"], ef_l=s2["ef"],
-            F_l=None, idx_l=None, Omega_l=abs(s2["Omega"]), N_l=None, E_l=s2["E"],
+            F_l=s2.get("F"), idx_l=s2.get("idx"), Omega_l=abs(s2["Omega"]), N_l=s2.get("N"),
+            E_l=s2["E"],
             branch={-1: "P", 0: "Q", 1: "R"}[dJ], label={-1: "P", 0: "Q", 1: "R"}[dJ],
             wavenumber=nu, lambda_vac_nm=lam, lambda_air_nm=float(vac_to_air(lam)),
             S_rot=Srel, fcf=math.nan, R2=1.0, A_einstein=float(Aein),

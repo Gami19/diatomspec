@@ -10,7 +10,7 @@ import numpy as np
 
 from diatomspec import cli, duo
 from diatomspec.model import molecule_from_dict
-from diatomspec.spectrum import BandSpec
+from diatomspec.spectrum import BandSpec, compute_lines
 
 EX = pathlib.Path(__file__).resolve().parents[1] / "examples"
 
@@ -86,6 +86,22 @@ class TestDuoAgainstMethodB(unittest.TestCase):
         self.assertAlmostEqual(xa[np.argmax(ya)], xb[np.argmax(yb)], delta=0.01)
         rb, ra = bb[(0, 1)] / bb[(0, 0)], ba[(0, 1)] / ba[(0, 0)]
         self.assertAlmostEqual(ra / rb, 1.0, delta=0.01)
+
+    def test_high_J_high_v_complete(self):
+        """No line lost and v labels consistent with method B up to J = 120."""
+        mol = molecule_from_dict(_cfg("n2_sps.toml"))
+        spec = BandSpec("C", "B", [0], [9], Jmax=120)
+        rb = compute_lines(mol, spec)
+        ra = duo.compute_lines_duo(mol, spec, atoms=["N-14", "N-14"])
+        key = lambda r: (r["J_u"], r["p_u"], r["idx_u"], r["J_l"], r["idx_l"])
+        kb = {key(r): r["wavenumber"] for r in rb}
+        ka = {key(r): r["wavenumber"] for r in ra}
+        self.assertEqual(set(kb), set(ka))
+        # identical assignment: low-J positions agree, and no jumps of a
+        # vibrational quantum anywhere (differences stay far below DeltaG)
+        low = [ka[k] - kb[k] for k in kb if k[0] <= 20]
+        self.assertLess(max(map(abs, low)), 1.5)
+        self.assertLess(max(abs(ka[k] - kb[k]) for k in kb), 300.0)
 
     def test_refinement_reduces_residuals(self):
         mol = molecule_from_dict(_cfg("n2_fps.toml"))
