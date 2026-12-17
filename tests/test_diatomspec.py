@@ -158,5 +158,34 @@ class TestAirAndExample(unittest.TestCase):
                 self.assertAlmostEqual(self._peak(name, band, head - 6, head + 2),
                                        head, delta=0.1)
 
+    def _branch_extreme(self, name, band, label, longest):
+        import tomllib
+        from diatomspec import cli
+        with open(EXAMPLE.parent / name, "rb") as fh:
+            cfg = tomllib.load(fh)
+        _, rows, _ = cli.run(cfg, "B")
+        lam = [r["lambda_air_nm"] for r in rows
+               if (r["v_u"], r["v_l"]) == band and r["label"] == label]
+        return max(lam) if longest else min(lam)
+
+    def test_oh_heads(self):
+        # Dieke & Crosswhite heads of OH A-X (0,0), as quoted by de Izarra (2000);
+        # R1 is the strongest-line cluster 306.357 nm (the 306.537 in the text is a
+        # transposition of the abstract's value).
+        for label, head in (("R11", 306.357), ("R22", 306.776),
+                            ("Q11", 307.844), ("Q22", 308.986)):
+            with self.subTest(label=label):
+                self.assertAlmostEqual(self._branch_extreme("oh_ax.toml", (0, 0), label, False),
+                                       head, delta=0.03)
+
+    def test_cn_violet_heads(self):
+        # P-branch heads (degraded to the violet), Pearse & Gaydon
+        for band, head in (((0, 0), 388.34), ((1, 1), 387.14), ((2, 2), 386.19),
+                           ((0, 1), 421.60), ((1, 0), 359.04)):
+            with self.subTest(band=band):
+                self.assertAlmostEqual(self._branch_extreme("cn_violet.toml", band, "P11", True),
+                                       head, delta=0.06)
+
+
 if __name__ == "__main__":
     unittest.main()

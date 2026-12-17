@@ -19,7 +19,7 @@
 方式Bは Hund の場合 (a) 基底による有効ハミルトニアンを $J$ ごとに対角化し，振動部分は RKR ポテンシャルと sinc-DVR から Franck--Condon 因子を求める．
 方式Aは同じ定数からポテンシャル曲線と結合曲線を構成して Duo の入力を生成し，変分計算で得た線リストを取り込む．
 さらに，Duo を順計算器とする Levenberg--Marquardt 法で曲線を補正し，Duo の準位を方式Bの項値に一致させる機能を実装した．
-\Nt{} 第二正帯（SPS），第一正帯（FPS），\Ntp{} 第一負帯（FNS）で検証した結果，方式Bのバンドヘッドは文献値と 0.1~nm 以内で一致し，方式A・B間の準位差は補正後 0.1~\wn{} rms（333 準位）となった．
+\Nt{} 第二正帯（SPS），第一正帯（FPS），\Ntp{} 第一負帯（FNS），および OH A--X，CN 紫外系で検証した結果，方式Bのバンドヘッドは文献値と 0.1~nm 以内（OH，CN は 0.04~nm 以内）で一致し，方式A・B間の準位差は補正後 0.1~\wn{} rms（333 準位）となった．
 計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
 \end{abstract}
 \vspace{1em}
@@ -153,6 +153,33 @@ SPS 0-1 でも rms 0.93 から 0.082~\wn{} になり，スペクトルのずれ�
 \label{fig:refine}
 \end{figure}
 
+\subsection{窒素以外の分子}
+プログラムは分子に依存しないため，異核分子の OH A$^2\Sigma^+$--X$^2\Pi_i$ と CN B$^2\Sigma^+$--X$^2\Sigma^+$ を Huber--Herzberg\cite{hh}の定数で計算した（表\ref{tab:other}）．
+OH は X 状態の $v$ 依存の $A,p,q,D$（Maillard ら）と A 状態の $\gamma_v$ を使い，A 状態 $v=0$ の $N'=0$ を $\nu_{00}=32402.39$~\wn{} に置いた．
+Dieke--Crosswhite の線表（de Izarra\cite{izarra}の引用，113 本）と照合すると，99 本が上準位エネルギー 1.5~\wn{} 以内で対応し，線位置の差は中央値 0.007~nm，rms 0.020~nm であった．
+上準位エネルギーは中央値 $-0.03$~\wn{} で一致し，ずれは $J''\approx15$--19 の X 準位に集中する．X 状態の $A_D$ などを入れていないためと考えられる．
+CN は P 枝の頭が文献値と 0.04~nm 以内で一致した．
+方式Aでも線の組は方式Bと一致し，曲線補正後の線位置の差は CN で 0.2--0.4~\wn{}，OH で 0.5--2~\wn{} rms であった．OH は $v$ ごとの定数が 2 準位しかなく非調和性が強いため，RKR の精度が下がる．
+
+\begin{table}[t]
+\centering\small
+\caption{OH と CN のバンドヘッド（空気波長，nm）．}\label{tab:other}
+\begin{tabular}{llll}
+\toprule
+系 & 頭 & 計算 & 文献 \\ \midrule
+OH (0,0) & R$_1$ & 306.379 & 306.357$^a$ \\
+ & R$_2$ & 306.780 & 306.776 \\
+ & Q$_1$ & 307.844 & 307.844 \\
+ & Q$_2$ & 308.986 & 308.986 \\
+CN & 0-0 & 388.30 & 388.34 \\
+ & 1-1 & 387.13 & 387.14 \\
+ & 2-2 & 386.19 & 386.19 \\
+ & 0-1 & 421.57 & 421.60 \\
+ & 1-0 & 359.02 & 359.04 \\ \bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^a$ 文献\cite{izarra}本文の 306.537 は要旨と線表から 306.357 の誤記と判断した．}
+\end{table}
+
 \section{計算可能な範囲と限界}
 表\ref{tab:limits}に実測した計算範囲をまとめる．
 計算時間は Windows 11 上の Python 3.14 による．
@@ -214,5 +241,6 @@ Duo の縮約基底は $J=0$ の振動関数から作るため，高い $J$ で�
 \bibitem{morton} D. C. Morton, Astrophys. J. Suppl. Ser. \textbf{130}, 403 (2000).
 \bibitem{western} C. M. Western \textit{et al.}, J. Quant. Spectrosc. Radiat. Transf. \textbf{219} (2018).
 \bibitem{hh} K. P. Huber, G. Herzberg, \textit{Constants of Diatomic Molecules} (Van Nostrand Reinhold, 1979).
+\bibitem{izarra} C. de Izarra, J. Phys. D: Appl. Phys. \textbf{33}, 1697 (2000).
 \end{thebibliography}
 \end{document}

@@ -74,6 +74,8 @@ fwhm = 0.10
 | [examples/n2_sps.toml](examples/n2_sps.toml) | N₂ 第 2 正帯 C³Πᵤ → B³Πg | B: Western et al. (2018) の v ごとの全定数（v = 0–9）。C: Huber & Herzberg（NIST WebBook 経由）、A = 39.2（Budó） |
 | [examples/n2_fps.toml](examples/n2_fps.toml) | N₂ 第 1 正帯 B³Πg → A³Σᵤ⁺ | A（v = 0–8）、B（v = 0–9）: Western et al. (2018) の v ごとの全定数 |
 | [examples/n2p_fns.toml](examples/n2p_fns.toml) | N₂⁺ 第 1 負帯 B²Σᵤ⁺ → X²Σg⁺ | Huber & Herzberg（NIST WebBook 経由）、γ: Colbourn & Douglas (1977) |
+| [examples/oh_ax.toml](examples/oh_ax.toml) | OH A²Σ⁺ → X²Πᵢ（306 nm 系） | Huber & Herzberg（NIST WebBook 経由）。X は Maillard ら (1976) の v 依存の A, p, q, D、A は Moore & Richards (1971) の γ_v。ν₀₀ = 32402.39 cm⁻¹ |
+| [examples/cn_violet.toml](examples/cn_violet.toml) | CN 紫外系 B²Σ⁺ → X²Σ⁺ | Huber & Herzberg（NIST WebBook 経由）、γ₀: X は 0.00725（マイクロ波）、B は 0.01565（Cook & Levy 1973） |
 
 - Western, Carter-Blatchford, Crozet, Ross, Morville, Tokaryk, "The spectrum of N₂ from 4,500 to 15,700 cm⁻¹ revisited with PGOPHER", JQSRT 219 (2018), Tables 1–2（arXiv:1905.02528）
 - K. P. Huber and G. Herzberg, *Constants of Diatomic Molecules* (1979)（NIST Chemistry WebBook）
@@ -96,6 +98,22 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 
 ![N2 first positive system](docs/n2_fps.png)
 ![N2+ first negative system](docs/n2p_fns.png)
+
+### 窒素以外の分子（OH, CN）
+
+同じプログラムで、異核分子の 2 例を計算しました（方式B、空気波長 nm）。
+
+| 系 | 比較の対象 | 計算 | 文献 |
+|---|---|---|---|
+| OH A–X (0,0) | R1 / R2 / Q1 / Q2 の頭 | 306.379 / 306.780 / 307.844 / 308.986 | 306.357 / 306.776 / 307.844 / 308.986（Dieke & Crosswhite、de Izarra 2000 による引用） |
+| CN B–X | 0-0 / 1-1 / 2-2 / 0-1 / 1-0 の P 枝の頭 | 388.30 / 387.13 / 386.19 / 421.57 / 359.02 | 388.34 / 387.14 / 386.19 / 421.60 / 359.04 |
+
+- OH は、Dieke & Crosswhite の線の表（de Izarra 2000 の表、113 本）とも照合しました。99 本が上準位エネルギー 1.5 cm⁻¹ 以内で対応し、線位置の差は中央値 0.007 nm、rms 0.020 nm、最大 0.048 nm です。上準位エネルギーは中央値 −0.03 cm⁻¹ で一致しており、ずれは J″ ≈ 15〜19 の X²Π 準位（A_D などの遠心力補正を入れていない）に集中しています。
+- de Izarra の本文は R1 の頭を「306.537 nm」と書いていますが、同じ論文の要旨（306.357 nm）と線の表から、数字の入れ替わった誤記と判断しました。
+- 方式A でも両系とも方式Bと同じ線の組（OH 1024 本、CN 4302 本）が得られます。曲線補正後の線位置の差（rms）は、CN が 0.2〜0.4 cm⁻¹、OH が 0.5〜2 cm⁻¹ です。OH は v ごとの定数が 2 準位分しかなく、非調和性も強いため、RKR ポテンシャルの精度が下がります。
+
+![OH A-X](docs/oh_ax.png)
+![CN violet](docs/cn_violet.png)
 
 ## 報告書
 

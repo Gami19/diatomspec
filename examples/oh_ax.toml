@@ -1,0 +1,98 @@
+# OH A2Sigma+ -> X2Pi_i  (306 nm system, emission)
+#
+# Source: Huber & Herzberg (1979), via NIST Chemistry WebBook (hydroxyl radical).
+#   X2Pi_i : we, wexe, Be, alpha_e (+0.00706(v+1/2)^2 - 0.00050(v+1/2)^3), De
+#            (-0.432e-4(v+1/2) + 0.024e-4(v+1/2)^2), H0 = 14.2e-8,
+#            A_v = -139.21 - 0.275 v, p_v = 0.235 - 0.006 v, q_v = -0.0391 + 0.0018 v,
+#            DeltaG(1/2) = 3569.640 (Maillard et al. 1976). Energies are measured
+#            from the zero of the Hill-Van Vleck expression of X v=0.
+#   A2Sigma+: we, wexe (+ higher terms of Barrow 1956), Be, alpha_e, gamma_e, De,
+#            H0 = 8.71e-8, gamma_v = 0.201, 0.196 (Moore & Richards 1971).
+#            nu_00 = 32402.39 cm-1 (N'=0 of A v=0) fixes T(A, v=0).
+# A v=0 is predissociated above N=23, v=1 above N=14 (not modelled: Jmax is kept low).
+
+[molecule]
+name = "16OH A2Sigma+ - X2Pi"
+masses_amu = [15.9949146196, 1.00782503223]
+
+[states.X]
+label = "X2Pi"
+Lambda = 1
+S = 0.5
+[states.X.equilibrium]
+Te     = 0.0
+we     = 3737.761
+wexe   = 84.8813
+Be     = 18.9108
+alphae = 0.7242
+De     = 19.38e-4
+A      = -139.21
+p      = 0.235
+q      = -0.0391
+[states.X.levels.0]
+T = 0.0
+B = 18.55040
+D = 19.170e-4
+H = 14.2e-8
+A = -139.21
+p = 0.235
+q = -0.0391
+[states.X.levels.1]
+T = 3569.640
+B = 17.83870
+D = 18.786e-4
+A = -139.485
+p = 0.229
+q = -0.0373
+
+[states.A]
+label = "A2Sigma+"
+Lambda = 0
+S = 0.5
+reflection = "+"
+[states.A.equilibrium]
+Te     = 32684.1
+we     = 3178.86
+wexe   = 92.917
+Be     = 17.358
+alphae = 0.7868
+gammae = -0.016
+De     = 20.39e-4
+gamma  = 0.201
+[states.A.levels.0]
+T     = 32402.39
+B     = 16.9606
+D     = 20.39e-4
+H     = 8.71e-8
+gamma = 0.201
+[states.A.levels.1]
+T     = 35390.94       # 32402.39 + DeltaG(1/2) = 2988.55 from Barrow's G(v)
+B     = 16.1418
+D     = 20.39e-4
+gamma = 0.196
+
+[simulation]
+method = "B"
+mode  = "emission"
+units = "energy"
+T_rot = 2000.0
+T_vib = 3000.0
+Jmax  = 22
+
+[[simulation.transitions]]
+upper = "A"
+lower = "X"
+v_upper = [0, 1]
+v_lower = [0, 1]
+potential = "rkr"
+
+[simulation.spectrum]
+axis    = "wavelength_air"
+range   = [280.0, 330.0]
+step    = 0.002
+profile = "gaussian"
+fwhm    = 0.05
+
+[duo]
+atoms = ["O-16", "H-1"]
+refine = false
