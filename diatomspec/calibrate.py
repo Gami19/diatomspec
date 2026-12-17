@@ -1,0 +1,481 @@
+"""Calibration of a spectrometer: resolution, wavelength axis, relative sensitivity.
+
+    >>> from diatomspec import calibrate as cal, fit
+    >>> x, y = fit.read_spectrum("plasma.csv")
+    >>> lamp = cal.fit_lamp(*fit.read_spectrum("mercury.csv"))          # line widths
+    >>> c = cal.Calibration(fwhm=lamp.fwhm)
+    >>> c.wavelength = cal.wavelength_from_bands(x, y, ["N2_SPS", "N2p_FNS"], fwhm=c.fwhm)
+    >>> c.sensitivity = cal.sensitivity_from_bands(c.correct_x(x), y, ["N2_SPS"], fwhm=c.fwhm)
+    >>> c.save("calibration.json");  x2, y2 = c.apply(x, y)
+
+Command line:  python -m diatomspec.calibrate plasma.csv --systems N2_SPS N2p_FNS --lamp hg.csv
+
+* fit_lamp: Gaussian fits of the Hg lines -> FWHM (and the error of the wavelength axis).
+* wavelength_from_bands: the calculated spectrum is fitted in a narrow window at every
+  strong band head; the position errors give a polynomial correction of the axis. (The peak
+  of a blurred head is not at the head itself, so peak positions are not used directly.)
+* sensitivity_from_bands: branching-ratio method. Bands from the same v' have intensity
+  ratios fixed by their Einstein coefficients, whatever the plasma; the measured ratios
+  therefore give the relative response at their wavelengths.
+
+All wavelengths are air wavelengths in nm.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.optimize import least_squares, lsq_linear
+
+from .fit import _Grid, fit_spectrum, noise_level, read_spectrum, system_component
+
+# Hg I, air wavelengths (nm): NIST Handbook of Basic Atomic Spectroscopic Data.
+# 334.148 and 407.784 are not in that table (Sansonetti et al., Appl. Opt. 35, 74 (1996)).
+# The second number is 0 for lines that overlap a weaker neighbour or have no table value
+# of their own: they are used for the width of the instrument only if nothing else is there.
+HG_LINES = {253.6517: 1, 296.7280: 1, 302.1498: 1, 312.5668: 1, 313.1548: 0, 313.1839: 0,
+            334.1484: 1, 365.0153: 1, 365.4836: 1, 366.3279: 0, 404.6563: 1, 407.7837: 1,
+            434.7494: 0, 435.8328: 1, 546.0735: 1, 576.9598: 1, 579.0663: 1}
+range_ = range          # "range" is the name of a parameter below
+A_ERROR = 0.05          # relative uncertainty assumed for a ratio of Einstein coefficients
+
+
+# ---------------------------------------------------------------- calibration data
+@dataclass
+class Polynomial:
+    """Correction p((x - center) / half) with its valid range and the points behind it."""
+    coef: list                       # ascending powers
+    center: float
+    half: float
+    lo: float                        # range covered by calibration points
+    hi: float
+    points: list = field(default_factory=list)      # dicts, for tables and plots
+    rms: float = float("nan")
+    notes: list = field(default_factory=list)
+
+    def __call__(self, x):
+        """Beyond the outermost points the correction is continued as a constant."""
+        t = (np.clip(x, self.lo, self.hi) - self.center) / self.half
+        return np.polynomial.polynomial.polyval(t, self.coef)
+
+
+@dataclass
+class Calibration:
+    """wavelength: nm to add to the axis;  sensitivity: ln of the relative response."""
+    fwhm: float | None = None
+    wavelength: Polynomial | None = None
+    sensitivity: Polynomial | None = None
+    source: str = ""
+
+    def correct_x(self, x):
+        x = np.asarray(x, float)
+        return x + self.wavelength(x) if self.wavelength else x
+
+    def response(self, x):
+        """Relative response at corrected wavelengths (maximum 1 in the valid range)."""
+        x = np.asarray(x, float)
+        return np.exp(self.sensitivity(x)) if self.sensitivity else np.ones(len(x))
+
+    def apply(self, x, y, dark: float | None = None):
+        """Corrected spectrum. The dark level is not light and must not be divided by the
+        response; it is subtracted first (default: 5th percentile of y)."""
+        x = self.correct_x(x)
+        y = np.asarray(y, float)
+        if self.sensitivity:
+            y = (y - (np.percentile(y, 5) if dark is None else dark)) / self.response(x)
+        return x, y
+
+    def save(self, path):
+        pathlib.Path(path).write_text(json.dumps(asdict(self), indent=1, ensure_ascii=False),
+                                      encoding="utf-8")
+
+    @classmethod
+    def load(cls, path):
+        try:
+            d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+            poly = {k: Polynomial(**d[k]) if d.get(k) else None
+                    for k in ("wavelength", "sensitivity")}
+            return cls(fwhm=d.get("fwhm"), source=d.get("source", ""), **poly)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError(f"校正ファイルとして読めません：{exc}") from exc
+
+
+def _poly_fit(x, y, err, degree, robust=True):
+    """Weighted polynomial fit. Returns (Polynomial, residuals)."""
+    x, y, err = (np.asarray(q, float) for q in (x, y, err))
+    center, half = (x.min() + x.max()) / 2, max((x.max() - x.min()) / 2, 1e-9)
+    A = np.polynomial.polynomial.polyvander((x - center) / half, degree)
+    loss = dict(loss="soft_l1") if robust and len(x) > degree + 2 else {}
+    c = least_squares(lambda q: (A @ q - y) / err, np.linalg.lstsq(A, y, rcond=None)[0],
+                      **loss).x
+    r = y - A @ c
+    return Polynomial([float(q) for q in c], float(center), float(half), float(x.min()),
+                      float(x.max()), rms=float(np.sqrt(np.mean(r ** 2)))), r
+
+
+# ---------------------------------------------------------------- lamp
+@dataclass
+class LampLine:
+    reference: float
+    measured: float
+    error: float
+    fwhm: float
+    fwhm_error: float
+    height: float
+    good: bool                       # used for the width and the wavelength axis
+
+
+@dataclass
+class LampResult:
+    lines: list[LampLine]
+    fwhm: float                      # median over the good lines
+    spread: float                    # (max - min) / 2 of the good lines
+    notes: list[str]
+
+    def wavelength(self, degree: int = 2) -> Polynomial:
+        """Axis correction from the lamp lines (same grating position required)."""
+        q = [l for l in self.lines if l.good]
+        if len(q) < degree + 1:
+            raise ValueError(f"{degree} 次の補正には水銀線が {degree + 1} 本以上必要です"
+                             f"（使える線は {len(q)} 本）")
+        p, r = _poly_fit([l.measured for l in q], [l.reference - l.measured for l in q],
+                         [np.hypot(l.error, 0.003) for l in q], degree, robust=False)
+        p.points = [dict(name="Hg", reference=l.reference, measured=l.measured,
+                         offset=l.reference - l.measured, error=l.error, residual=float(e))
+                    for l, e in zip(q, r)]
+        if len(q) == degree + 1:
+            p.notes.append("点数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
+        return p
+
+
+def fit_lamp(x, y, lines=None, search: float = 0.4) -> LampResult:
+    """Fit a Gaussian to every reference line found within +-search nm."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    lines = HG_LINES if lines is None else lines
+    sigma = noise_level(y)
+    step = float(np.median(np.diff(x)))
+    found, notes = [], []
+    refs = [r for r in sorted(lines) if x[0] + search < r < x[-1] - search]
+    for r in refs:
+        # the strongest local maximum that is closer to this line than to any other
+        near = [i for i in np.flatnonzero(abs(x - r) < search)
+                if min(refs, key=lambda q: abs(q - x[i])) == r
+                and y[i] == y[max(i - 2, 0):i + 3].max()]
+        if not near:
+            continue
+        i = max(near, key=lambda k: y[k])
+        floor = float(np.median(y[abs(x - x[i]) < 5]))
+        h = y[i] - floor
+        if h < 15 * sigma:
+            continue
+        a, b = i, i                             # half-height points: first guess
+        while a > 0 and y[a] - floor > h / 2:
+            a -= 1
+        while b < len(y) - 1 and y[b] - floor > h / 2:
+            b += 1
+        w0 = max(x[b] - x[a] - step, 1.5 * step)
+        m = (x > x[i] - 0.9 * w0) & (x < x[i] + 0.9 * w0)       # core, away from neighbours
+        if m.sum() < 5:
+            notes.append(f"{r:.2f} nm：線幅が画素の間隔に対して狭すぎて，決められません")
+            continue
+
+        def model(p):
+            return p[0] * np.exp(-4 * np.log(2) * ((x[m] - p[1]) / p[2]) ** 2)
+        s = least_squares(lambda p: (model(p) - (y[m] - floor)) / h, [h, x[i], w0],
+                          x_scale=[h, w0, w0])
+        cov = np.linalg.pinv(s.jac.T @ s.jac) * 2 * s.cost / max(m.sum() - 3, 1)
+        e = np.sqrt(np.diag(cov))
+        ok = bool(lines[r]) and abs(s.x[1] - x[i]) < w0 / 2
+        if np.count_nonzero(y[m] >= 0.999 * y[i]) >= 3:
+            notes.append(f"{r:.2f} nm：頂点が平らです．飽和しているようなので使いません")
+            ok = False
+        found.append(LampLine(r, float(s.x[1]), float(e[1]), abs(float(s.x[2])), float(e[2]),
+                              float(s.x[0]), ok))
+    good = [l for l in found if l.good] or found
+    if not good:
+        raise ValueError("水銀の輝線が見つかりません（波長範囲とデータを確かめてください）")
+    w = np.array([l.fwhm for l in good])
+    if w.min() < 3 * step:
+        notes.append(f"線幅が {w.min() / step:.1f} 画素しかないため，画素の幅の分だけ広めに出ます")
+    if np.ptp(w) > 0.2 * np.median(w):
+        notes.append(f"線幅が波長で変わります（{w.min():.3f}～{w.max():.3f} nm）．"
+                     "1つの値で代表させた誤差が残ります")
+    return LampResult(found, float(np.median(w)), float(np.ptp(w) / 2), notes)
+
+
+# ---------------------------------------------------------------- bands
+def _components(systems):
+    return [system_component(s, vib="free") if isinstance(s, str) else s for s in systems]
+
+
+class _Bands:
+    """Intensity profile of every band (v', v'') at given rotational temperatures."""
+
+    def __init__(self, components, T_rot, fwhm, lo, hi):
+        m = 20 * fwhm
+        self.grid = _Grid(lo - m, hi + m, fwhm / 24)
+        self.items = []
+        for c, t in zip(components, T_rot):
+            L = c.lines
+            pos = L.pos["wavelength_air"]
+            w = L.rotational(t, c.units)
+            for vu in np.unique(L.v_u):
+                for name in np.unique(L.band[L.v_u == vu]):
+                    k = L.band == name
+                    strong = k & (w > 0.02 * w[k].max())
+                    if pos[strong].max() < lo or pos[strong].min() > hi:
+                        continue
+                    z = self.grid.broaden(
+                        self.grid.sticks(self.grid.locate(pos), w * k), fwhm, 0.0)
+                    self.items.append(dict(
+                        system=c.name, v=int(vu), name=f"{c.name} {name.split()[-1]}",
+                        z=z, f=CubicSpline(self.grid.x, z),
+                        peak=float(self.grid.x[np.argmax(z)]),
+                        mean=float(np.sum(pos[k] * w[k]) / np.sum(w[k]))))
+
+
+def _global_fit(x, y, comps, fwhm, baseline):
+    """(fit result, bands); every band gets "a" (scale of its profile) and "h" (height)."""
+    if len(x) < 50:
+        raise ValueError("校正に使う範囲のデータが少なすぎます")
+    r = fit_spectrum(x, y, comps, fwhm=fwhm, baseline=baseline, max_shift=2 * fwhm)
+    xm = x + r.shift                     # axis on which the model is right on average
+    bands = _Bands(comps, [c.T_rot for c in r.components], r.fwhm, xm[0], xm[-1]).items
+    for c in r.components:
+        mine = [b for b in bands if b["system"] == c.name]
+        pop = {v: n for v, (n, _) in c.populations.items()}
+        total = sum((pop.get(b["v"], 0.0) * b["f"](xm) for b in mine), np.zeros(len(xm)))
+        k = float(total @ c.curve) / (float(total @ total) or 1.0)
+        for b in mine:
+            b["a"] = k * pop.get(b["v"], 0.0)
+            b["h"] = b["a"] * float(b["z"].max())
+    return r, bands
+
+
+def _in_range(x, y, range):
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    o = np.argsort(x, kind="stable")
+    x, y = x[o], y[o]
+    if range is not None:
+        m = (x >= min(range)) & (x <= max(range))
+        x, y = x[m], y[m]
+    return x, y
+
+
+def wavelength_from_bands(x, y, systems, fwhm: float, degree: int = 2, range=None,
+                          baseline: int = 1) -> Polynomial:
+    """Axis correction (nm to add) from the heads of the bands of the given systems."""
+    x0, y = _in_range(x, y, range)
+    comps = _components(systems)
+    sigma = noise_level(y)
+    corr = None
+    for _ in (0, 1, 2):                  # the corrected axis improves the model, and so on
+        x = x0 + (corr(x0) if corr else 0.0)
+        r, bands = _global_fit(x, y, comps, fwhm, baseline)
+        w = r.fwhm
+        xm = x + r.shift
+        model, pts = r.model - r.baseline, []
+        heads = [(b["h"], b) for b in bands if b["h"] > max(8 * sigma, 0.01 * model.max())
+                 and xm[0] + 4 * w < b["peak"] < xm[-1] - 4 * w]
+        heads.sort(key=lambda q: -q[0])
+        kept = []
+        for h, b in heads:               # of heads that overlap, the strongest represents all
+            if all(abs(b["peak"] - k["peak"]) > 6 * w for _, k in kept):
+                kept.append((h, b))
+        full = CubicSpline(xm, model)
+        for h, b in kept:
+            m = (xm > b["peak"] - 4 * w) & (xm < b["peak"] + 4 * w)
+            t = (xm[m] - b["peak"]) / (4 * w)
+
+            def parts(p):
+                z = full(np.clip(xm[m] + p, xm[0], xm[-1]))
+                A = np.column_stack([z, np.ones(len(t)), t])
+                c = np.linalg.lstsq(A, y[m], rcond=None)[0]
+                return A, c
+            scan = np.arange(-2 * w, 2 * w, w / 15)
+            cost = [np.sum((np.dot(*parts(p)) - y[m]) ** 2) for p in scan]
+            # variable 10 + p/w: the relative step of the derivative must not vanish at p = 0
+            s = least_squares(lambda q: (np.dot(*parts(w * (q[0] - 10))) - y[m]) / h,
+                              [10 + scan[int(np.argmin(cost))] / w], diff_step=1e-4)
+            p = w * (float(s.x[0]) - 10)
+            J = float(np.sum(s.jac ** 2)) / w ** 2
+            if J <= 0 or parts(p)[1][0] <= 0 or abs(p) > 1.95 * w:
+                continue
+            e = float(np.sqrt(2 * s.cost / max(m.sum() - 4, 1) / J))
+            head = b["peak"]
+            pts.append(dict(name=b["name"], reference=head, error=e,
+                            at=head - p - r.shift))
+        if len(pts) < degree + 1:
+            raise ValueError(f"{degree} 次の補正には，ノイズより十分強いバンドが {degree + 1} 本以上"
+                             f"必要です（見つかったのは {len(pts)} 本）")
+        # back to the uncorrected axis
+        raw = np.interp([p["at"] for p in pts], x, x0)
+        off = np.array([p["reference"] for p in pts]) - raw
+        corr, res = _poly_fit(raw, off, [np.hypot(p["error"], 0.004) for p in pts], degree)
+    order = np.argsort(raw)
+    corr.points = [dict(name=pts[i]["name"], reference=pts[i]["reference"],
+                        measured=float(raw[i]), offset=float(off[i]), error=pts[i]["error"],
+                        residual=float(res[i])) for i in order]
+    if len(pts) == degree + 1:
+        corr.notes.append("点数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
+    if corr.rms > 0.15 * w:
+        corr.notes.append(f"補正後のばらつき（rms {corr.rms:.3f} nm）が線幅の割に大きめです．"
+                          "別のバンドとの重なりや，選んでいない系がないか確かめてください")
+    return corr
+
+
+def sensitivity_from_bands(x, y, systems, fwhm: float, degree: int | None = None,
+                           range=None, baseline: int = 1, exclude=()) -> Polynomial:
+    """ln(relative response) from band intensity ratios within each v' progression.
+
+    x must already be corrected. The response refers to the intensity units of the
+    calculation ("energy" by default). degree None: chosen automatically. exclude: band names such as "N2_SPS (0,0)"."""
+    x0, y0 = _in_range(x, y, range)
+    comps = _components(systems)
+    sigma = noise_level(y0)
+    base = np.full(len(x0), np.percentile(y0, 5))
+    out = None
+    for step in (0, 1, 2, 3):            # corrected intensities improve the model, and so on
+        S = np.exp(out(x0)) if out else np.ones(len(x0))
+        y = (y0 - base) / S
+        r, bands = _global_fit(x0, y, comps, fwhm, baseline)
+        x = x0 + r.shift
+        model = np.maximum(r.model - r.baseline, 0)
+        base = base + r.baseline * S
+        # bands that are strong enough and not hidden under others are adjusted singly
+        free, fixed = [], np.zeros(len(x))
+        for b in bands:
+            c = b["a"] * b["f"](x)
+            raw = float((c * S).max())
+            own = float(c @ c) / (float(c @ model) or 1.0)
+            if (raw > max(10 * sigma, 0.01 * (model * S).max()) and own > 0.75
+                    and b["name"] not in exclude and x[0] < b["peak"] < x[-1]):
+                free.append((b, c))
+            else:
+                fixed += c
+        groups = {}
+        for i, (b, _) in enumerate(free):
+            groups.setdefault((b["system"], b["v"]), []).append(i)
+        groups = [g for g in groups.values() if len(g) >= 2]
+        idx = [i for g in groups for i in g]
+        n_ratio = len(idx) - len(groups)
+        if n_ratio < 1:
+            raise ValueError("同じ v′ から出るバンドが2本以上，十分な強さで，ほかのバンドと"
+                             "重ならずに写っている必要があります")
+        t = np.linspace(-1, 1, len(x))
+        B = np.column_stack([c for _, c in free] + [t ** k * model.max()
+                                                    for k in np.arange(max(baseline, 0) + 1)])
+        nb = len(free)
+        W = (S / S.max())[:, None]       # the noise was amplified by 1/S
+        f = lsq_linear(B * W, (y - fixed) * W[:, 0],
+                       (np.r_[np.full(nb, 1e-3), np.full(B.shape[1] - nb, -np.inf)], np.inf)).x
+        res = (B @ f + fixed - y) * W[:, 0]
+        cov = np.linalg.pinv((B * W).T @ (B * W)) * float(res @ res) / len(x)
+        err = 3 * np.sqrt(np.diag(cov))[:nb] / f[:nb]      # residuals are correlated
+        lam = np.array([free[i][0]["mean"] for i in idx])
+        lnr = np.log(f[idx]) + (out(lam) if out else 0.0)
+        s = np.hypot(err[idx], A_ERROR)
+        center, half = (lam.min() + lam.max()) / 2, (lam.max() - lam.min()) / 2
+        G = np.array([[float(i in g) for g in groups] for i in idx])
+        # automatic: the lowest degree that describes the ratios within 10 %
+        tries = [min(degree, n_ratio)] if degree else range_(1, max(min(n_ratio - 2, 5), 1) + 1)
+        for deg in tries:
+            P = np.polynomial.polynomial.polyvander((lam - center) / half, deg)[:, 1:]
+            A = np.hstack([P, G])
+            robust = dict(loss="soft_l1") if n_ratio > deg + 2 else {}
+            q = least_squares(lambda p: (A @ p - lnr) / s, np.linalg.lstsq(A, lnr, rcond=None)[0],
+                              **robust).x
+            residual = lnr - A @ q
+            rms = float(np.sqrt(np.sum(residual ** 2) / max(n_ratio - deg, 1)))
+            if rms < 0.1:
+                break
+        out = Polynomial([0.0] + [float(v) for v in q[:deg]], float(center), float(half),
+                         float(lam.min()), float(lam.max()), rms=rms)
+        out.coef[0] = -float(out(np.linspace(lam.min(), lam.max(), 500)).max())
+    if degree and deg < degree:
+        out.notes.append(f"独立なバンド強度比が {n_ratio} 個しかないため，"
+                         f"次数を {degree} から {deg} に下げました")
+    order = np.argsort(lam)
+    out.points = [dict(name=free[idx[j]][0]["name"], reference=float(lam[j]),
+                       response=float(np.exp(out(lam[j]) + residual[j])),
+                       error=float(s[j]), residual=float(residual[j])) for j in order]
+    if n_ratio == deg:
+        out.notes.append("強度比の数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
+    if out.rms > 0.1:
+        out.notes.append(f"バンド強度比が校正曲線から平均 {100 * out.rms:.0f} % ずれています．"
+                         "検出器の飽和，自己吸収，バンドの重なりがないか確かめてください")
+    out.notes.append(f"有効なのは {lam.min():.0f}～{lam.max():.0f} nm だけです．外側は端の値のままです")
+    return out
+
+
+# ---------------------------------------------------------------- command line
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m diatomspec.calibrate",
+                                 description="Wavelength, resolution and sensitivity calibration")
+    ap.add_argument("spectrum", nargs="?", help="measured plasma spectrum (CSV/text)")
+    ap.add_argument("--lamp", help="Hg lamp spectrum: instrument width")
+    ap.add_argument("--systems", nargs="+", default=["N2_SPS"], metavar="KEY")
+    ap.add_argument("--fwhm", type=float, help="starting value (nm) when no lamp is given")
+    ap.add_argument("--range", type=float, nargs=2, metavar=("LO", "HI"))
+    ap.add_argument("--axis-from", choices=["bands", "lamp", "none"], default="bands")
+    ap.add_argument("--axis-degree", type=int, default=2)
+    ap.add_argument("--sensitivity-degree", type=int, help="default: automatic; 0: no correction")
+    ap.add_argument("--exclude-band", nargs="+", default=[], metavar="NAME",
+                    help='for the sensitivity, e.g. "N2_SPS (0,0)" if it is saturated')
+    ap.add_argument("--save", default="calibration.json")
+    ap.add_argument("--out", help="write the corrected spectrum to this CSV file")
+    a = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    if not a.spectrum and not a.lamp:
+        ap.error("give a plasma spectrum and/or --lamp")
+    try:
+        cal, lamp = Calibration(fwhm=a.fwhm), None
+        if a.lamp:
+            lamp = fit_lamp(*read_spectrum(a.lamp))
+            cal.fwhm, cal.source = lamp.fwhm, pathlib.Path(a.lamp).name
+            print("Hg line    measured    offset     FWHM")
+            for q in lamp.lines:
+                print(f"{q.reference:9.4f} {q.measured:10.4f} {q.reference - q.measured:+9.4f} "
+                      f"{q.fwhm:8.4f}{'' if q.good else '   (not used)'}")
+            print(f"FWHM = {lamp.fwhm:.4f} nm (+-{lamp.spread:.4f})",
+                  *[f"note: {n}" for n in lamp.notes], sep="\n")
+            if a.axis_from == "lamp":
+                cal.wavelength = lamp.wavelength(a.axis_degree)
+        if a.spectrum:
+            x, y = read_spectrum(a.spectrum)
+            w = cal.fwhm or 0.1
+            if a.axis_from == "bands":
+                cal.wavelength = wavelength_from_bands(x, y, a.systems, w, a.axis_degree, a.range)
+            if cal.wavelength:
+                print("\nband / line              reference   offset   residual (nm)")
+                for p in cal.wavelength.points:
+                    print(f"{p['name']:<22} {p['reference']:10.3f} {p['offset']:+9.4f} "
+                          f"{p['residual']:+9.4f}")
+                print(*[f"note: {n}" for n in cal.wavelength.notes], sep="\n")
+            if a.sensitivity_degree != 0:
+                cal.sensitivity = sensitivity_from_bands(
+                    cal.correct_x(x), y, a.systems, w, a.sensitivity_degree, a.range,
+                    exclude=a.exclude_band)
+                print("\nband                    wavelength  response   deviation")
+                for p in cal.sensitivity.points:
+                    print(f"{p['name']:<22} {p['reference']:10.2f} {p['response']:9.3f} "
+                          f"{100 * p['residual']:+8.1f} %")
+                print(*[f"note: {n}" for n in cal.sensitivity.notes], sep="\n")
+            if a.out:
+                np.savetxt(a.out, np.column_stack(cal.apply(x, y)), delimiter=",", fmt="%.6g")
+        cal.save(a.save)
+        print(f"\nsaved: {a.save}")
+    except (OSError, ValueError) as exc:
+        print(f"failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

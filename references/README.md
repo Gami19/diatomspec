@@ -20,6 +20,8 @@ diatomspec の実装、入力例の定数、検証に使った文献とリンク
 | `NIST_WebBook_CN_constants.html` | 同、CN | https://webbook.nist.gov/cgi/cbook.cgi?ID=C2074875&Units=SI&Mask=1000 |
 | `Krupenie1966_NSRDS-NBS5_CO.pdf` | Krupenie、CO と CO⁺ の帯スペクトル（帯頭・帯原点の表。Table 4、6、13、30、32 を照合に使用） | https://nvlpubs.nist.gov/nistpubs/Legacy/NSRDS/nbsnsrds5.pdf |
 | `Angus2012_WDS_H2_Fulcher.pdf` | M. Anguš ほか、H₂ Fulcher-α 2-2 帯の Q 線の波長（Table 1、Crosswhite 1972 の引用） | https://physics.mff.cuni.cz/wds/proc/pdf12/WDS12_218_f2_Angus.pdf |
+| `Keilhauer2006_astro-ph0511153.pdf` | Keilhauer ら、N₂ の蛍光。Table 1、2 に Gilmore, Laher, Espy, JPCRD 21, 1005 (1992) の A 係数と寿命の引用（原典は未入手） | https://arxiv.org/pdf/astro-ph/0511153 |
+| （保存なし） | NIST Handbook of Basic Atomic Spectroscopic Data、水銀の強い線（空気中の波長） | https://physics.nist.gov/PhysRefData/Handbook/Tables/mercurytable2.htm |
 
 ## 0. 発光系ライブラリ（diatomspec/data/systems）
 

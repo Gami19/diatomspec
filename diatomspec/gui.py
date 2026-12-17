@@ -30,6 +30,7 @@ except ImportError as exc:  # pragma: no cover
 
 from . import systems
 from .cli import compute_rows
+from . import calibrate
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
                   read_spectrum)
 from .spectrum import add_intensities, convolve_lines, write_lines, write_spectrum
@@ -133,23 +134,44 @@ class FitWorker(QtCore.QThread):
     def run(self):
         t0 = time.perf_counter()
         try:
-            comps = []
-            for q in self.parts:
-                key = config_key(q["cfg"], q["method"])
-                if key not in self.cache:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        _, rows = compute_rows(q["cfg"], q["method"])
-                    if not rows:
-                        raise ValueError(f"{q['name']}：線が1本も得られませんでした")
-                    self.cache[key] = LineArrays(rows)
-                comps.append(Component(q["name"], self.cache[key], T_rot=q["T_rot"],
-                                       T_vib=q["T_vib"], vib=q["vib"],
-                                       units=q["cfg"]["simulation"].get("units", "energy")))
+            comps = make_components(self.parts, self.cache)
             self.finished_ok.emit(fit_spectrum(self.x, self.y, comps, **self.options),
                                   time.perf_counter() - t0)
         except Exception as exc:
             self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
+
+
+class TaskWorker(QtCore.QThread):
+    """Runs one function in the background."""
+    finished_ok = QtCore.Signal(object)
+    failed = QtCore.Signal(str, str)
+
+    def __init__(self, task, parent=None):
+        super().__init__(parent)
+        self.task = task
+
+    def run(self):
+        try:
+            self.finished_ok.emit(self.task())
+        except Exception as exc:
+            self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
+
+
+def make_components(parts, cache):
+    """Components of a fit; line lists that were calculated before are taken from cache."""
+    comps = []
+    for q in parts:
+        key = config_key(q["cfg"], q["method"])
+        if key not in cache:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                _, rows = compute_rows(q["cfg"], q["method"])
+            if not rows:
+                raise ValueError(f"{q['name']}：線が1本も得られませんでした")
+            cache[key] = LineArrays(rows)
+        comps.append(Component(q["name"], cache[key], T_rot=q["T_rot"], T_vib=q["T_vib"],
+                               vib=q["vib"], units=q["cfg"]["simulation"].get("units", "energy")))
+    return comps
 
 
 def config_key(cfg, method):
@@ -268,6 +290,16 @@ class ValueSlider(QtWidgets.QWidget):
         self.spin.setValue(v)
 
 
+class WheelGuard(QtCore.QObject):
+    """Scrolling the settings panel must not change the setting under the pointer."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Type.Wheel:
+            event.ignore()              # goes on to the scroll area
+            return True
+        return False
+
+
 def combo(items):
     w = QtWidgets.QComboBox()
     for key, text in items:
@@ -287,13 +319,15 @@ def number(decimals, lo, hi, step=1.0):
 class MainWindow(QtWidgets.QMainWindow):
     computed = QtCore.Signal()      # no calculation is running any more
     fitted = QtCore.Signal()        # no fit is running any more
+    calibrated = QtCore.Signal()    # no calibration is running any more
 
     def __init__(self, system="N2_SPS", toml=None):
         super().__init__()
         self.setWindowTitle("diatomspec")
         self.resize(1280, 860)
         self.cfg = self.file_cfg = self.lines = self.worker = self.measured = None
-        self.fit_worker = self.fit_result = self.sharp = None
+        self.fit_worker = self.fit_result = self.sharp = self.cal_worker = None
+        self.cal = calibrate.Calibration()
         self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
         self.again = False
@@ -478,6 +512,70 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(h)
         f.addRow(self.sharp_info)
 
+        def note(text):
+            w = W.QLabel(text)
+            w.setWordWrap(True)
+            return w
+
+        self.lamp_btn = W.QPushButton("水銀灯のデータを読み込む…")
+        self.lamp_info = note("線幅を測り，「計算」タブの半値全幅に入れます．"
+                              "放電と同じスリット幅で測ったデータを使ってください．")
+        g9 = W.QGroupBox("波長分解能（水銀輝線）")
+        f = W.QFormLayout(g9)
+        f.addRow(self.lamp_btn)
+        f.addRow(self.lamp_info)
+
+        self.cal_from = combo([("bands", "バンドヘッド"), ("lamp", "水銀輝線")])
+        self.cal_deg = combo([(0, "一定のずれ"), (1, "1次"), (2, "2次"), (3, "3次")])
+        self.cal_deg.setCurrentIndex(2)
+        self.cal_x_btn = W.QPushButton("波長軸の補正を求める")
+        self.cal_x_on = W.QCheckBox("補正を使う")
+        self.cal_x_info = note("バンドヘッドには「実測とフィット」タブで選んだ発光系を使います．")
+        g10 = W.QGroupBox("波長軸")
+        f = W.QFormLayout(g10)
+        f.addRow("基準", self.cal_from)
+        f.addRow("補正の式", self.cal_deg)
+        f.addRow(self.cal_x_btn)
+        f.addRow(self.cal_x_on)
+        f.addRow(self.cal_x_info)
+
+        self.cal_sdeg = combo([(None, "自動")] + [(k, f"{k}次") for k in (1, 2, 3, 4, 5)])
+        self.cal_excl = W.QLineEdit()
+        self.cal_excl.setPlaceholderText("例：N2_SPS (0,0); N2p_FNS (0,1)")
+        self.cal_s_btn = W.QPushButton("感度の補正を求める")
+        self.cal_s_on = W.QCheckBox("補正を使う")
+        self.cal_s_info = note("同じ v′ から出るバンドの強度比を，A 係数の比と比べます．"
+                               "先に波長軸を補正してください．")
+        g11 = W.QGroupBox("感度（A 係数）")
+        f = W.QFormLayout(g11)
+        f.addRow("補正の式", self.cal_sdeg)
+        f.addRow("使わないバンド", self.cal_excl)
+        f.addRow(self.cal_s_btn)
+        f.addRow(self.cal_s_on)
+        f.addRow(self.cal_s_info)
+
+        self.cal_table = W.QTableWidget(0, 4)
+        self.cal_table.verticalHeader().hide()
+        self.cal_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.cal_table.horizontalHeader().setSectionResizeMode(
+            0, W.QHeaderView.ResizeMode.Stretch)
+        self.cal_table.setMinimumHeight(250)
+        for k in (1, 2, 3):
+            self.cal_table.setColumnWidth(k, 66)
+        self.cal_load = W.QPushButton("校正を読み込む…")
+        self.cal_save = W.QPushButton("校正を保存…")
+        self.cal_out = W.QPushButton("補正したスペクトルを保存…")
+        h = W.QHBoxLayout()
+        h.addWidget(self.cal_load)
+        h.addWidget(self.cal_save)
+        g12 = W.QGroupBox("校正の結果")
+        f = W.QFormLayout(g12)
+        f.addRow(self.cal_table)
+        f.addRow(h)
+        f.addRow(self.cal_out)
+        for w in (self.cal_x_on, self.cal_s_on):
+            w.setEnabled(False)
+
         def page(groups):
             panel = W.QWidget()
             v = W.QVBoxLayout(panel)
@@ -488,11 +586,17 @@ class MainWindow(QtWidgets.QMainWindow):
             area.setWidgetResizable(True)
             area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             area.setWidget(panel)
+            for kind in (W.QComboBox, W.QAbstractSpinBox, W.QSlider):
+                for w in panel.findChildren(kind):
+                    w.installEventFilter(self.wheel_guard)
             return area
+
+        self.wheel_guard = WheelGuard(self)
 
         self.tabs = W.QTabWidget()
         self.tabs.addTab(page((g1, g2, g3)), "計算")
         self.tabs.addTab(page((g4, g5, g6, g7, g8)), "実測とフィット")
+        self.tabs.addTab(page((g9, g10, g11, g12)), "校正")
         self.tabs.setMinimumWidth(360)
         dock = W.QDockWidget("設定")
         dock.setFeatures(W.QDockWidget.DockWidgetFeature.DockWidgetMovable)
@@ -522,6 +626,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fit_btn.clicked.connect(self.run_fit)
         self.fit_save.clicked.connect(self.save_fit)
         self.sharp_btn.toggled.connect(self.on_sharpen)
+        self.lamp_btn.clicked.connect(self.open_lamp)
+        self.cal_x_btn.clicked.connect(self.calibrate_axis)
+        self.cal_s_btn.clicked.connect(self.calibrate_sensitivity)
+        for w in (self.cal_x_on, self.cal_s_on):
+            w.toggled.connect(self.on_calibration)
+        self.cal_load.clicked.connect(self.load_calibration)
+        self.cal_save.clicked.connect(self.save_calibration)
+        self.cal_out.clicked.connect(self.save_corrected)
         self.sharp_save.clicked.connect(self.save_sharp)
 
     def _build_plot(self):
@@ -895,13 +1007,25 @@ class MainWindow(QtWidgets.QMainWindow):
         y[1::2] = self.inten[i] / top
         self.c_stick.setData(np.repeat(pos[i], 2), y)
 
-    def measured_on_axis(self):
-        """Measured spectrum on the current axis, with the manual correction."""
+    def measured_in_air(self):
+        """Measured spectrum as read, positions as air wavelength (nm)."""
         x, y = self.measured
         ok = x > 0
-        x = convert_axis(x[ok], self.meas_axis.currentData(), self.axis) + self.shift.value()
+        x = convert_axis(x[ok], self.meas_axis.currentData(), "wavelength_air")
         o = np.argsort(x)
         return x[o], y[ok][o]
+
+    def active_calibration(self):
+        return calibrate.Calibration(
+            self.cal.fwhm, self.cal.wavelength if self.cal_x_on.isChecked() else None,
+            self.cal.sensitivity if self.cal_s_on.isChecked() else None, self.cal.source)
+
+    def measured_on_axis(self):
+        """Measured spectrum on the current axis, calibrated, with the manual correction."""
+        x, y = self.active_calibration().apply(*self.measured_in_air())
+        x = convert_axis(x, "wavelength_air", self.axis) + self.shift.value()
+        o = np.argsort(x)
+        return x[o], y[o]
 
     def clear_parts(self):
         for c in self.part_curves:
@@ -912,20 +1036,22 @@ class MainWindow(QtWidgets.QMainWindow):
         """Measured, total and the contribution of each system; maximum of the bands = 1."""
         r = self.fit_result
         x = r.x + r.shift
+        inside = np.isfinite(r.model)       # nothing is calculated outside the fitted range
         band = r.model - r.baseline
         top = band[r.used].max() or 1.0
         self.resid.show()
         self.legend.removeItem(self.c_meas)
         self.legend.addItem(self.c_meas, "実測")
         self.c_meas.setData(x, (r.y - r.baseline) / top)
-        self.c_sim.setData(x, band / top)
+        self.c_sim.setData(x[inside], band[inside] / top)
         self.c_resid.setData(x[r.used], r.residual[r.used] / top)
         self.meas_info.setText(f"{self.meas_name}：{int(r.used.sum()):,} 点，"
                                f"フィットの残差 rms {100 * r.rms:.2f} %")
         if len(r.components) > 1:
             for i, c in enumerate(r.components):
                 col = self.colors["parts"][i % len(self.colors["parts"])]
-                self.part_curves.append(self.plot.plot(x, c.curve / top, name=c.name,
+                self.part_curves.append(self.plot.plot(x[inside], c.curve[inside] / top,
+                                                       name=c.name,
                                                        pen=pg.mkPen(col, width=1)))
 
     def draw_sharp(self):
@@ -1041,6 +1167,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.part_list.takeItem(i)
             del self.parts[i]
 
+    def fit_parts(self, vib):
+        if not self.parts:
+            self.add_current()
+        names, parts = [], []
+        for q in self.parts:                    # same key twice: OH_AX, OH_AX (2)
+            names.append(q["name"])
+            n = names.count(q["name"])
+            parts.append(dict(q, name=q["name"] + (f" ({n})" if n > 1 else ""), vib=vib))
+        return parts
+
     def run_fit(self, *_):
         if self.fit_worker is not None:
             return
@@ -1048,16 +1184,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.error("フィット", "先に実測スペクトルを読み込んでください．")
             return
         try:
-            if not self.parts:
-                self.add_current()
-                if not self.parts:
-                    return
-            names, parts = [], []
-            for q in self.parts:                # same key twice: OH_AX, OH_AX (2)
-                names.append(q["name"])
-                n = names.count(q["name"])
-                parts.append(dict(q, name=q["name"] + (f" ({n})" if n > 1 else ""),
-                                  vib=self.fit_vib.currentData()))
+            parts = self.fit_parts(self.fit_vib.currentData())
+            if not parts:
+                return
             profile, w = self.profile.currentData(), self.fwhm.value()
             lorentz = {"gaussian": 0.0, "voigt": self.fwhm_l.value(), "lorentzian": w}[profile]
             options = dict(fwhm=w / 4 if profile == "lorentzian" else w, fwhm_lorentz=lorentz,
@@ -1114,7 +1243,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fit_result = result
         self.redraw()
         self.reset_view()
-        self.statusBar().showMessage(f"フィットが終わりました（{seconds:.1f} 秒）")
+        self.statusBar().showMessage(
+            f"フィットが終わりました（{seconds:.1f} 秒）"
+            + (f"　注意が {len(result.notes)} 件あります（結果の下に表示）" if result.notes else ""))
 
     def on_fit_failed(self, message, trace):
         print(trace, file=sys.stderr)
@@ -1181,6 +1312,189 @@ class MainWindow(QtWidgets.QMainWindow):
     def save_sharp(self, *_):
         self._save("デコンボリューションの結果を保存", "deconvolved.csv", "CSV (*.csv)",
                    lambda p: write_spectrum(self.sharp[0], self.sharp[1], p, self.axis))
+
+    # ------------------------------------------------------------ calibration
+    def open_lamp(self, *_):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "水銀灯のスペクトル（空気中の波長 nm）", "",
+            "テキスト・CSV (*.csv *.txt *.dat *.asc);;すべて (*)")
+        if p:
+            self.load_lamp(p)
+
+    def load_lamp(self, path):
+        try:
+            self.lamp = calibrate.fit_lamp(*read_spectrum(path))
+        except (OSError, ValueError) as exc:
+            self.error("水銀灯のデータ", str(exc))
+            return
+        r = self.lamp
+        self.cal.fwhm, self.cal.source = r.fwhm, pathlib.Path(path).name
+        text = [f"{self.cal.source}：半値全幅 {r.fwhm:.3f} nm（線による差 ±{r.spread:.3f}）"]
+        if self.axis != "wavenumber":
+            self.fwhm.set(r.fwhm)
+            text.append("「計算」タブの半値全幅に入れました．")
+        self.lamp_info.setText("\n".join(text + [f"注意：{n}" for n in r.notes]))
+        self.show_points(["輝線", "測定 (nm)", "ずれ (nm)", "半値全幅"],
+                         [(f"Hg {q.reference:.3f}" + ("" if q.good else "（不使用）"),
+                           f"{q.measured:.3f}", f"{q.reference - q.measured:+.4f}",
+                           f"{q.fwhm:.3f}") for q in r.lines])
+
+    def show_points(self, head, rows):
+        self.cal_table.setHorizontalHeaderLabels(head)
+        self.cal_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, t in enumerate(row):
+                item = QtWidgets.QTableWidgetItem(t)
+                item.setToolTip(t)
+                self.cal_table.setItem(i, j, item)
+
+    def run_calibration(self, title, task, done):
+        """Run task() in the background, then done(result)."""
+        if self.cal_worker is not None:
+            return
+
+        def failed(message, trace):
+            print(trace, file=sys.stderr)
+            self.statusBar().showMessage("校正できませんでした")
+            self.error(title, message)
+
+        def finished():
+            self.cal_worker.deleteLater()
+            self.cal_worker = None
+            for b in (self.cal_x_btn, self.cal_s_btn, self.lamp_btn):
+                b.setEnabled(True)
+            if self.worker is None and self.fit_worker is None:
+                self.progress.hide()
+            self.calibrated.emit()
+        self.cal_worker = TaskWorker(task, self)
+        self.cal_worker.finished_ok.connect(done)
+        self.cal_worker.failed.connect(failed)
+        self.cal_worker.finished.connect(finished)
+        for b in (self.cal_x_btn, self.cal_s_btn, self.lamp_btn):
+            b.setEnabled(False)
+        self.progress.show()
+        self.statusBar().showMessage(f"{title}を求めています…")
+        self.cal_worker.start()
+
+    def calibration_input(self, title):
+        """(x, y, parts, fwhm) or None"""
+        if self.measured is None:
+            self.error(title, "先に実測スペクトルを読み込んでください．")
+            return None
+        try:
+            parts = self.fit_parts("free")
+        except ValueError as exc:
+            self.error("入力の誤り", str(exc))
+            return None
+        if not parts:
+            return None
+        w = self.cal.fwhm or (self.fwhm.value() if self.axis != "wavenumber" else 0.1)
+        return (*self.measured_in_air(), parts, w)
+
+    def calibrate_axis(self, *_):
+        degree = self.cal_deg.currentData()
+        if self.cal_from.currentData() == "lamp":
+            try:
+                if getattr(self, "lamp", None) is None:
+                    raise ValueError("先に水銀灯のデータを読み込んでください．")
+                self.on_axis_points(self.lamp.wavelength(degree))
+            except ValueError as exc:
+                self.error("波長軸の補正", str(exc))
+            return
+        q = self.calibration_input("波長軸の補正")
+        if q:
+            x, y, parts, w = q
+            self.run_calibration(
+                "波長軸の補正", lambda: calibrate.wavelength_from_bands(
+                    x, y, make_components(parts, self.line_cache), w, degree),
+                self.on_axis_points)
+
+    def on_axis_points(self, p):
+        self.cal.wavelength = p
+        self.show_points(["バンド・輝線", "基準 (nm)", "ずれ (nm)", "残差 (nm)"],
+                         [(q["name"], f"{q['reference']:.3f}", f"{q['offset']:+.4f}",
+                           f"{q['residual']:+.4f}") for q in p.points])
+        self.cal_x_info.setText("\n".join(
+            [f"{len(p.points)} 点，補正後のばらつき rms {p.rms:.4f} nm"]
+            + [f"注意：{n}" for n in p.notes]))
+        self.statusBar().showMessage("波長軸の補正を求めました")
+        self.enable_calibration(self.cal_x_on)
+
+    def calibrate_sensitivity(self, *_):
+        q = self.calibration_input("感度の補正")
+        if q:
+            x, y, parts, w = q
+            x = calibrate.Calibration(
+                wavelength=self.active_calibration().wavelength).correct_x(x)
+            degree = self.cal_sdeg.currentData()
+            exclude = [t.strip() for t in self.cal_excl.text().split(";") if t.strip()]
+            self.run_calibration(
+                "感度の補正", lambda: calibrate.sensitivity_from_bands(
+                    x, y, make_components(parts, self.line_cache), w, degree, exclude=exclude),
+                self.on_sensitivity)
+
+    def on_sensitivity(self, p):
+        self.cal.sensitivity = p
+        self.show_points(["バンド", "波長 (nm)", "相対感度", "ずれ (%)"],
+                         [(q["name"], f"{q['reference']:.1f}", f"{q['response']:.3f}",
+                           f"{100 * q['residual']:+.1f}") for q in p.points])
+        self.cal_s_info.setText("\n".join(
+            [f"{len(p.points)} バンド，{len(p.coef) - 1} 次式，ばらつき {100 * p.rms:.0f} %"]
+            + [f"注意：{n}" for n in p.notes]))
+        self.statusBar().showMessage("感度の補正を求めました")
+        self.enable_calibration(self.cal_s_on)
+
+    def enable_calibration(self, box):
+        box.setEnabled(True)
+        with QtCore.QSignalBlocker(box):
+            box.setChecked(True)
+        self.on_calibration()
+
+    def on_calibration(self, *_):
+        """The measured spectrum changed: an earlier fit no longer belongs to it."""
+        self.sharp_btn.setChecked(False)
+        self.schedule()
+
+    def save_calibration(self, *_):
+        if not (self.cal.fwhm or self.cal.wavelength or self.cal.sensitivity):
+            self.error("校正を保存", "まだ校正していません．")
+            return
+        self._save("校正を保存", "calibration.json", "校正ファイル (*.json)", self.cal.save)
+
+    def load_calibration(self, *_):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "校正を読み込む", "",
+                                                     "校正ファイル (*.json)")
+        if p:
+            self.read_calibration(p)
+
+    def read_calibration(self, path):
+        try:
+            self.cal = calibrate.Calibration.load(path)
+        except (OSError, ValueError) as exc:
+            self.error("校正を読み込む", str(exc))
+            return
+        for box in (self.cal_x_on, self.cal_s_on):
+            with QtCore.QSignalBlocker(box):
+                box.setChecked(False)
+            box.setEnabled(False)
+        if self.cal.fwhm:
+            self.lamp_info.setText(f"半値全幅 {self.cal.fwhm:.3f} nm（校正ファイルの値）")
+            if self.axis != "wavenumber":
+                self.fwhm.set(self.cal.fwhm)
+        if self.cal.sensitivity:
+            self.on_sensitivity(self.cal.sensitivity)
+        if self.cal.wavelength:
+            self.on_axis_points(self.cal.wavelength)
+        self.on_calibration()
+        self.statusBar().showMessage(f"校正を読み込みました：{path}")
+
+    def save_corrected(self, *_):
+        if self.measured is None:
+            self.error("補正したスペクトルを保存", "先に実測スペクトルを読み込んでください．")
+            return
+        x, y = self.active_calibration().apply(*self.measured_in_air())
+        self._save("補正したスペクトルを保存（空気中の波長 nm）", "corrected.csv", "CSV (*.csv)",
+                   lambda p: write_spectrum(x, y, p, "wavelength_air"))
 
     # ------------------------------------------------------------ files
     def open_measured(self, *_):
@@ -1255,9 +1569,10 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.warning(self, title, text)
 
     def closeEvent(self, event):
-        if self.fit_worker is not None:
-            self.hide()
-            self.fit_worker.wait()
+        for w in (self.fit_worker, self.cal_worker):
+            if w is not None:
+                self.hide()
+                w.wait()
         if self.worker is not None:
             self.again = False
             self.hide()

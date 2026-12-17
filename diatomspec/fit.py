@@ -50,7 +50,10 @@ def convert_axis(x, old: str, new: str):
 
 
 def read_spectrum(path) -> tuple[np.ndarray, np.ndarray]:
-    """First two numeric columns of a text/CSV file; other lines are skipped."""
+    """First two numeric columns of a text/CSV file; other lines are skipped.
+
+    Files whose first column is a running channel number (0, 1, 2, ...) followed by
+    wavelength and intensity are recognised."""
     raw = pathlib.Path(path).read_bytes()
     for enc in ("utf-8-sig", "cp932", "latin-1"):
         try:
@@ -58,17 +61,26 @@ def read_spectrum(path) -> tuple[np.ndarray, np.ndarray]:
             break
         except UnicodeDecodeError:
             continue
-    data = []
+    rows = []
     for line in text.splitlines():
-        try:
-            a, b = [float(t) for t in re.split(r"[,;\s]+", line.strip())[:2]]
-        except ValueError:
-            continue
-        if np.isfinite(a) and np.isfinite(b):
-            data.append((a, b))
+        row = []
+        for t in re.split(r"\s*[,;\t]\s*|\s+", line.strip()):
+            try:
+                row.append(float(t))
+            except ValueError:
+                break
+        if len(row) >= 2 and np.isfinite(row[:3]).all():
+            rows.append(row)
+    data = rows
+    three = [r for r in rows if len(r) >= 3]
+    if len(three) > 10:                  # longest run of consecutive channel numbers
+        cut = np.flatnonzero(np.diff([r[0] for r in three]) != 1) + 1
+        run = max(np.split(np.arange(len(three)), cut), key=len)
+        if len(run) > 0.9 * len(rows) and three[run[0]][0] in (0, 1):
+            data = [three[i][1:3] for i in run]
     if len(data) < 2:
         raise ValueError("2列の数値データが見つかりません（1列目：波長，2列目：強度）")
-    x, y = np.array(sorted(data)).T
+    x, y = np.array(sorted(tuple(r[:2]) for r in data)).T
     return x, y
 
 
@@ -171,7 +183,7 @@ class ComponentResult:
     T_vib: float                     # nan for vib="free"
     T_vib_err: float
     share: float                     # fraction of the fitted band emission in the range
-    curve: np.ndarray                # on FitResult.x, without baseline
+    curve: np.ndarray                # on FitResult.x, without baseline; nan outside the range
     populations: dict = field(default_factory=dict)      # v': (N, error), max N = 1
 
 
@@ -180,8 +192,8 @@ class FitResult:
     x: np.ndarray                    # measured positions as given
     y: np.ndarray
     used: np.ndarray                 # mask of fitted points
-    model: np.ndarray
-    baseline: np.ndarray
+    model: np.ndarray                # nan outside the fitted range
+    baseline: np.ndarray             # outside the fitted range: continued as a constant
     components: list[ComponentResult]
     fwhm: float
     fwhm_err: float
@@ -231,9 +243,10 @@ class FitResult:
             w.writerow([self.axis, "measured", "fit", "baseline", "residual", "used"]
                        + [c.name for c in self.components])
             for i in range(len(self.x)):
-                w.writerow([f"{self.x[i]:.6f}"] + [f"{v:.7g}" for v in (
+                cell = lambda v: f"{v:.7g}" if np.isfinite(v) else ""    # noqa: E731
+                w.writerow([f"{self.x[i]:.6f}"] + [cell(v) for v in (
                     self.y[i], self.model[i], self.baseline[i], self.y[i] - self.model[i])]
-                    + [int(self.used[i])] + [f"{c.curve[i]:.7g}" for c in self.components])
+                    + [int(self.used[i])] + [cell(c.curve[i]) for c in self.components])
 
 
 def _correlation_factor(r):
@@ -344,6 +357,7 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
         scale.append(1 / (grid.broaden(s, fwhm, fwhm_lorentz).max() or 1.0))
     ys = float(np.ptp(yu)) or 1.0
     t = (x - (xu[0] + xu[-1]) / 2) / ((xu[-1] - xu[0]) / 2)
+    t = np.clip(t, -1, 1)               # a polynomial must not run away outside the range
     poly = np.column_stack([t ** d for d in np.arange(nb)]) if nb > 0 else np.zeros((len(x), 0))
 
     def basis(p, where):
@@ -428,10 +442,11 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
     ec[free] = err[len(p):]
 
     T, g, l, s = unpack(p)
-    B = basis(p, np.ones(len(x), bool)) * ys
-    curves = B[:, :n_band] * coef[:n_band]
-    base = B[:, n_band:] @ coef[n_band:]
-    weight = np.gradient(x) * inside
+    # The line grid covers only the fitted range: there is no model outside of it.
+    curves = np.full((len(x), n_band), np.nan)
+    curves[inside] = basis(p, inside)[:, :n_band] * ys * coef[:n_band]
+    base = poly @ coef[n_band:] * ys
+    weight = np.gradient(x)[inside]
     out, j = [], 0
     for k, (c, vs, (tr, tv)) in enumerate(zip(components, vlist, T)):
         m = 1 if c.vib == "boltzmann" else len(vs)
@@ -444,8 +459,8 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
             c.name, tr, tr * ep[i_rot[k]] if i_rot[k] is not None else np.nan,
             tv if c.vib == "boltzmann" else np.nan,
             tv * ep[i_vib[k]] if i_vib[k] is not None else np.nan,
-            float(cc @ weight), cc, pops))
-        if not cc.any():
+            float(cc[inside] @ weight), cc, pops))
+        if not cc[inside].any():
             notes.append(f"{c.name}：強度が 0 になりました．この範囲では検出されていません")
         else:
             # loss of fit quality when this system is left out (others: linear refit)
@@ -470,6 +485,12 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
     total = sum(c.share for c in out) or 1.0
     for c in out:
         c.share /= total
+    if nb == 0:
+        q = np.column_stack([A, np.ones(len(yu))])
+        q = q @ lsq_linear(q, yu / ys, (np.r_[lo_c, -np.inf], np.inf)).x - yu / ys
+        if float(q @ q) < 0.8 * float(r @ r):
+            notes.insert(0, "実測データに背景（一定の底上げ）がありますが，ベースラインが「なし」です．"
+                            "温度は信頼できません．ベースラインを「一定」か「1次」にしてください")
     if corr > 1.5:
         notes.append(f"残差に系統的なずれがあります（誤差を {corr:.1f} 倍に広げました）")
     model = curves.sum(axis=1) + base

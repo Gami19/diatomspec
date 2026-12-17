@@ -247,7 +247,10 @@ lower = "B"
 v_upper = [0, 1, 2, 3]
 v_lower = [0, 1, 2, 3, 4, 5, 6]
 potential = "rkr"      # "rkr" | "morse"
-# tdm_poly = [1.0, -0.5]  # optional mu(r) = sum c_k (r - r_ref)^k (relative)
+# mu(r) = sum c_k (r - r_ref)^k (relative), fitted to the Einstein coefficients of Gilmore,
+# Laher & Espy, JPCRD 21, 1005 (1992) as quoted by Keilhauer et al., astro-ph/0511153
+# (Tables 1 and 2); strong bands within 2 %, lifetimes within 1 % (tools/fit_tdm.py)
+tdm_poly = [1.0, -1.5142, -2.0152]
 # band_strength = { "0-0" = 0.45 }  # optional: override R^2 for given bands
 
 [simulation.spectrum]

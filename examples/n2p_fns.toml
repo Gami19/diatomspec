@@ -64,6 +64,10 @@ lower = "X"
 v_upper = [0, 1, 2, 3]
 v_lower = [0, 1, 2, 3, 4]
 potential = "rkr"
+# mu(r) = sum c_k (r - r_ref)^k (relative), fitted to the Einstein coefficients of Gilmore,
+# Laher & Espy, JPCRD 21, 1005 (1992) as quoted by Keilhauer et al., astro-ph/0511153
+# (Tables 1 and 2); strong bands within 2 %, lifetimes within 1 % (tools/fit_tdm.py)
+tdm_poly = [1.0, -1.1107, -1.2514]
 
 [simulation.spectrum]
 axis    = "wavelength_air"

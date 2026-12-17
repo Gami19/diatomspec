@@ -8,7 +8,7 @@ import numpy as np
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6 import QtCore, QtWidgets
+    from PySide6 import QtCore, QtGui, QtWidgets
     from diatomspec import gui
 except (ImportError, SystemExit):
     gui = None
@@ -160,6 +160,42 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(len(self.errors), 1)
         self.assertIsNone(w.worker)
         w.vu.setText(old)
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestCalibrationTab(unittest.TestCase):
+    def test_wheel_and_calibration(self):
+        from diatomspec import calibrate
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = gui.MainWindow("N2_SPS")
+        win.error = lambda title, text: self.fail(text)
+        try:
+            e = QtGui.QWheelEvent(QtCore.QPointF(5, 5), QtCore.QPointF(5, 5), QtCore.QPoint(),
+                                  QtCore.QPoint(0, 120), QtCore.Qt.MouseButton.NoButton,
+                                  QtCore.Qt.KeyboardModifier.NoModifier,
+                                  QtCore.Qt.ScrollPhase.NoScrollPhase, False)
+            app.sendEvent(win.fit_base, e)
+            self.assertEqual(win.fit_base.currentData(), 0)
+
+            win.meas_name = "test"
+            win.measured = (np.linspace(330, 400, 701), np.linspace(1, 2, 701))
+            p = calibrate.Polynomial([0.1], 360, 30, 330, 400)
+            s = calibrate.Polynomial([-0.5, 0.5], 365, 35, 330, 400)
+            with tempfile.TemporaryDirectory() as d:
+                f = pathlib.Path(d) / "c.json"
+                calibrate.Calibration(0.2, p, s).save(f)
+                win.read_calibration(f)
+            self.assertAlmostEqual(win.fwhm.value(), 0.2)
+            x, y = win.measured_on_axis()
+            np.testing.assert_allclose(x, win.measured[0] + 0.1, atol=1e-6)
+            dark = np.percentile(win.measured[1], 5)
+            np.testing.assert_allclose(y, (win.measured[1] - dark) / np.exp(s(x)), rtol=1e-6)
+            win.cal_x_on.setChecked(False)
+            win.cal_s_on.setChecked(False)
+            x, y = win.measured_on_axis()
+            np.testing.assert_allclose(y, win.measured[1])
+        finally:
+            win.close()
 
 
 if __name__ == "__main__":

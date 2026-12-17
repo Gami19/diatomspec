@@ -63,6 +63,30 @@ class TestFit(unittest.TestCase):
         self.assertTrue(any("OH_AX" in n and ("検出" in n) for n in r.notes))
         self.assertFalse(any("N2_SPS" in n and ("検出" in n) for n in r.notes))
 
+    def test_outside_the_range_and_missing_baseline(self):
+        y = 1000 * self.oh + 300
+        r = fit.fit_spectrum(self.x, y, self.comps[:1], fwhm=0.1, range=(306, 310), baseline=3)
+        out = self.x > 310
+        self.assertTrue(np.isnan(r.model[out]).all() and np.isfinite(r.model[~out]).all())
+        self.assertLess(np.ptp(r.baseline[out]), 1e-9)
+        self.assertAlmostEqual(r.components[0].T_rot, 900, delta=5)
+        self.assertFalse(any("背景" in n for n in r.notes))
+        r = fit.fit_spectrum(self.x, y, self.comps[:1], fwhm=0.1, baseline=-1)
+        self.assertIn("背景", r.notes[0])
+        r = fit.fit_spectrum(self.x, y - 300, self.comps[:1], fwhm=0.1, baseline=-1)
+        self.assertFalse(any("背景" in n for n in r.notes))
+
+    def test_spectrometer_file_with_channel_numbers(self):
+        head = "型式, 積分時間\nC130, 200000,\n382.3, 46.2,\n[Spectrum]\nch, 波長, 強度,\n"
+        body = "".join(f"{i}, {300 + 0.1 * i:.4f}, {50 + i % 7}, \n" for i in range(200))
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "a.csv"
+            f.write_text(head + body + "[Peaks]\n0, 14, 301.4, 56, 0.2\n", encoding="cp932")
+            x, y = fit.read_spectrum(f)
+            self.assertEqual((len(x), x[0], y[6]), (200, 300.0, 56.0))
+            f.write_text("300,1,9\n301,2,9\n302,3,9\n" * 1, encoding="utf-8")
+            self.assertEqual(fit.read_spectrum(f)[1].tolist(), [1, 2, 3])
+
     def test_free_vibrational_populations(self):
         pop = {0: 1.0, 1: 0.5, 2: 0.1, 3: 0.2}
         x = np.arange(370, 382, 0.03)
