@@ -111,6 +111,47 @@ class TestWindow(unittest.TestCase):
         self.assertTrue((np.diff(m.columns[1][m.order]) <= 0).all())
         w.filter.clear()
 
+    def test_fit_tab(self):
+        w = self.win
+        w.trot.set(1200)
+        w.tvib.set(3000)
+        w.redraw()
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "m.csv"
+            w.write_spectrum_csv(str(p))
+            w.load_measured(p)
+            w.trot.set(500)
+            w.add_current()
+            w.part_box.setCurrentIndex(w.part_box.findData("N2_SPS"))
+            w.add_part()
+            w.remove_part()                       # nothing selected: nothing removed
+            self.assertEqual(len(w.parts), 2)
+            w.part_list.setCurrentRow(1)
+            w.remove_part()
+            w.run_fit()
+            loop = QtCore.QEventLoop()
+            w.fitted.connect(loop.quit)
+            QtCore.QTimer.singleShot(120_000, loop.quit)
+            loop.exec()
+            self.assertEqual(self.errors, [])
+            self.assertAlmostEqual(w.fit_result.components[0].T_rot, 1200, delta=3)
+            w.sharp_btn.setChecked(True)
+            self.assertIsNotNone(w.sharp)
+            q = pathlib.Path(d) / "fit.csv"
+            gui.QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a: (str(q), ""))
+            w.save_fit()
+            self.assertTrue(q.exists() and q.with_name("fit_parameters.csv").exists())
+        w.trot.set(800)                           # any control leaves the fit display
+        self.assertIsNone(w.fit_result)
+        w.clear_measured()
+        self.assertIsNone(w.sharp)
+
+    def test_excluded_ranges(self):
+        self.assertEqual(gui.parse_ranges("308.5-309, 311〜310"), [(308.5, 309.0), (310.0, 311.0)])
+        self.assertEqual(gui.parse_ranges(" "), [])
+        with self.assertRaises(ValueError):
+            gui.parse_ranges("308")
+
     def test_bad_levels_are_reported(self):
         w = self.win
         old = w.vu.text()

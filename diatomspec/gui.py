@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import copy
+import csv
+import json
 import os
 import pathlib
 import re
@@ -28,8 +30,9 @@ except ImportError as exc:  # pragma: no cover
 
 from . import systems
 from .cli import compute_rows
-from .spectrum import (C2, add_intensities, air_to_vac, convolve_lines, vac_to_air,
-                       write_lines, write_spectrum)
+from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
+                  read_spectrum)
+from .spectrum import add_intensities, convolve_lines, write_lines, write_spectrum
 
 Qt = QtCore.Qt
 AXES = [("wavelength_air", "空気中の波長 (nm)"), ("wavelength_vac", "真空波長 (nm)"),
@@ -38,7 +41,17 @@ AXIS_LABEL = dict(AXES)
 PROFILES = [("gaussian", "ガウス"), ("lorentzian", "ローレンツ"), ("voigt", "フォークト")]
 MAX_POINTS = 400_000
 MAX_STICKS = 3000
-COL_SIM, COL_MEAS, COL_STICK = "#1f5fbf", "#d1495b", "#8a8f98"
+THEMES = {
+    "dark": dict(window="#2b2c30", faint="#85888f",
+                 back="#1e1f22", fore="#d0d3d8", sim="#6cb2ff", meas="#ff8a7a",
+                 stick="#777c85",
+                 resid="#b8bcc4", zero="#55585f", deconv="#e8e8e8", base="#1f2023", alt="#292b2f",
+                 parts=["#ffd166", "#7bd88f", "#c792ea", "#ff9f43", "#4dd0e1"]),
+    "light": dict(window="#efefef", faint="#8c8c8c",
+                 back="#ffffff", fore="#333333", sim="#1f5fbf", meas="#d1495b",
+                 stick="#8a8f98",
+                  resid="#555555", zero="#bbbbbb", deconv="#222222", base="#ffffff", alt="#f3f4f6",
+                  parts=["#b8860b", "#2e8b57", "#8e44ad", "#d35400", "#00838f"])}
 
 
 # ---------------------------------------------------------------- numerics (no Qt)
@@ -67,38 +80,16 @@ def format_levels(v) -> str:
     return ", ".join(parts)
 
 
-def convert_axis(x, old: str, new: str):
-    """Convert positions between air wavelength, vacuum wavelength and wavenumber."""
-    x = np.asarray(x, dtype=float)
-    if old == new:
-        return x
-    vac = {"wavelength_air": air_to_vac, "wavelength_vac": lambda q: q,
-           "wavenumber": lambda q: 1e7 / q}[old](x)
-    return {"wavelength_air": vac_to_air, "wavelength_vac": lambda q: q,
-            "wavenumber": lambda q: 1e7 / q}[new](vac)
-
-
-def read_spectrum(path) -> tuple[np.ndarray, np.ndarray]:
-    """First two numeric columns of a text/CSV file; other lines are skipped."""
-    raw = pathlib.Path(path).read_bytes()
-    for enc in ("utf-8-sig", "cp932", "latin-1"):
+def parse_ranges(text: str) -> list[tuple[float, float]]:
+    """'308.5-309, 310-311' -> [(308.5, 309.0), (310.0, 311.0)]"""
+    out = []
+    for part in filter(None, (q.strip() for q in re.split(r"[,、]", text))):
+        m = re.fullmatch(r"([\d.]+)\s*[-〜~]\s*([\d.]+)", part)
         try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    data = []
-    for line in text.splitlines():
-        try:
-            a, b = [float(t) for t in re.split(r"[,;\s]+", line.strip())[:2]]
-        except ValueError:
-            continue
-        if np.isfinite(a) and np.isfinite(b):
-            data.append((a, b))
-    if len(data) < 2:
-        raise ValueError("2列の数値データが見つかりません（1列目：波長，2列目：強度）")
-    x, y = np.array(sorted(data)).T
-    return x, y
+            out.append(tuple(sorted((float(m[1]), float(m[2])))))
+        except (TypeError, ValueError):
+            raise ValueError(f"除外範囲を読めません：{part!r}（例：308.5-309, 310-311）") from None
+    return out
 
 
 def scale_to(measured, model):
@@ -106,47 +97,6 @@ def scale_to(measured, model):
     A = np.column_stack([model, np.ones_like(model)])
     (a, b), *_ = np.linalg.lstsq(A, measured, rcond=None)
     return (a, b) if a > 0 else (0.0, float(np.mean(measured)))
-
-
-class LineArrays:
-    """Line list as arrays; intensity() equals spectrum.add_intensities()."""
-
-    def __init__(self, rows: list[dict]):
-        self.rows = rows
-
-        def col(k, t=float):
-            return np.array([r[k] for r in rows], dtype=t)
-
-        self.pos = {"wavelength_air": col("lambda_air_nm"),
-                    "wavelength_vac": col("lambda_vac_nm"), "wavenumber": col("wavenumber")}
-        self.nu = self.pos["wavenumber"]
-        self.strength = col("S_rot") * col("R2")
-        self.g_u, self.g_l = col("g_ns_u"), col("g_ns_l")
-        self.E_u, self.E_rot, self.E_l = col("E_u"), col("E_u_rot"), col("E_l")
-        self.E_vib = self.E_u - self.E_rot
-        self.v_u = col("v_u", int)
-        self.J_u, self.J_l = col("J_u"), col("J_l")
-        self.label = np.array([r["label"] for r in rows], dtype=object)
-        self.band = np.array([f"{r['upper']}-{r['lower']} ({r['v_u']},{r['v_l']})"
-                              for r in rows], dtype=object)
-
-    def __len__(self):
-        return len(self.rows)
-
-    def intensity(self, mode="emission", T_rot=300.0, T_vib=None, units="energy",
-                  vib_population=None):
-        if mode == "emission":
-            if vib_population is not None:
-                pop = {int(k): float(v) for k, v in vib_population.items()}
-                nv = np.array([pop.get(int(v), 0.0) for v in self.v_u])
-            else:
-                nv = np.exp(-C2 * (self.E_vib - self.E_vib.min()) / (T_vib or T_rot))
-            y = (self.g_u * np.exp(-C2 * self.E_rot / T_rot) * nv
-                 * self.nu ** (4 if units == "energy" else 3) * self.strength)
-        else:
-            y = (self.g_l * np.exp(-C2 * (self.E_l - self.E_l.min()) / T_rot) * self.nu
-                 * (1 - np.exp(-C2 * self.nu / T_rot)) * self.strength)
-        return y / (y.max() or 1.0)
 
 
 # ---------------------------------------------------------------- worker
@@ -170,6 +120,43 @@ class Worker(QtCore.QThread):
             self.finished_ok.emit(LineArrays(rows), time.perf_counter() - t0, notes)
         except Exception as exc:
             self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
+
+
+class FitWorker(QtCore.QThread):
+    finished_ok = QtCore.Signal(object, float)
+    failed = QtCore.Signal(str, str)
+
+    def __init__(self, x, y, parts, cache, options, parent=None):
+        super().__init__(parent)
+        self.x, self.y, self.parts, self.cache, self.options = x, y, parts, cache, options
+
+    def run(self):
+        t0 = time.perf_counter()
+        try:
+            comps = []
+            for q in self.parts:
+                key = config_key(q["cfg"], q["method"])
+                if key not in self.cache:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        _, rows = compute_rows(q["cfg"], q["method"])
+                    if not rows:
+                        raise ValueError(f"{q['name']}：線が1本も得られませんでした")
+                    self.cache[key] = LineArrays(rows)
+                comps.append(Component(q["name"], self.cache[key], T_rot=q["T_rot"],
+                                       T_vib=q["T_vib"], vib=q["vib"],
+                                       units=q["cfg"]["simulation"].get("units", "energy")))
+            self.finished_ok.emit(fit_spectrum(self.x, self.y, comps, **self.options),
+                                  time.perf_counter() - t0)
+        except Exception as exc:
+            self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
+
+
+def config_key(cfg, method):
+    """Identifies a line list: everything except the plot and temperature settings."""
+    sim = cfg["simulation"]
+    return json.dumps([method, {k: v for k, v in cfg.items() if k not in ("simulation", "system")},
+                       sim["transitions"], sim.get("Jmax")], sort_keys=True, default=str)
 
 
 # ---------------------------------------------------------------- line table
@@ -299,12 +286,15 @@ def number(decimals, lo, hi, step=1.0):
 
 class MainWindow(QtWidgets.QMainWindow):
     computed = QtCore.Signal()      # no calculation is running any more
+    fitted = QtCore.Signal()        # no fit is running any more
 
     def __init__(self, system="N2_SPS", toml=None):
         super().__init__()
         self.setWindowTitle("diatomspec")
         self.resize(1280, 860)
         self.cfg = self.file_cfg = self.lines = self.worker = self.measured = None
+        self.fit_worker = self.fit_result = self.sharp = None
+        self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
         self.again = False
         self.x = self.y = self.inten = np.zeros(0)
@@ -316,6 +306,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_controls()
         self._build_plot()
         self._build_menu()
+        self.apply_theme(self.settings.value("theme", "dark"))
         if toml:
             if not self.load_toml(toml):
                 raise SystemExit(f"cannot read {toml}")
@@ -409,19 +400,105 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("位置の補正", self.shift)
         f.addRow(self.meas_info)
 
-        panel = W.QWidget()
-        v = W.QVBoxLayout(panel)
-        for g in (g1, g2, g3, g4):
-            v.addWidget(g)
-        v.addStretch(1)
-        scroll = W.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(panel)
-        scroll.setMinimumWidth(350)
+        self.part_box = W.QComboBox()
+        for s in systems.list_systems():
+            self.part_box.addItem(s["name"], s["key"])
+        self.part_box.setSizeAdjustPolicy(
+            W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.part_add = W.QPushButton("追加")
+        self.part_here = W.QPushButton("「計算」の系を追加")
+        self.part_del = W.QPushButton("選んだ系を外す")
+        self.part_list = W.QListWidget()
+        self.part_list.setFixedHeight(84)
+        h1, h2 = W.QHBoxLayout(), W.QHBoxLayout()
+        h1.addWidget(self.part_box, 1)
+        h1.addWidget(self.part_add)
+        h2.addWidget(self.part_here)
+        h2.addWidget(self.part_del)
+        g5 = W.QGroupBox("同時にフィットする発光系")
+        f = W.QFormLayout(g5)
+        f.addRow(h1)
+        f.addRow(h2)
+        f.addRow(self.part_list)
+
+        self.fit_vib = combo([("boltzmann", "ボルツマン分布（振動温度）"),
+                              ("free", "v′ ごとに自由（占有数）")])
+        self.fit_share = W.QCheckBox("回転温度を全系で共通にする")
+        self.fit_fwhm = W.QCheckBox("線幅も決める")
+        self.fit_fwhm.setChecked(True)
+        self.fit_shift = W.QCheckBox("波長のずれも決める")
+        self.fit_shift.setChecked(True)
+        self.fit_base = combo([(-1, "なし"), (0, "一定"), (1, "1次"), (2, "2次"), (3, "3次")])
+        self.fit_base.setCurrentIndex(1)
+        self.fit_excl = W.QLineEdit()
+        self.fit_excl.setPlaceholderText("例：308.5-309, 310-311")
+        self.fit_btn = W.QPushButton("フィット")
+        self.fit_hint = W.QLabel("範囲と線幅の初期値は「計算」タブの値を使います．")
+        self.fit_hint.setWordWrap(True)
+        g6 = W.QGroupBox("フィットの設定")
+        f = W.QFormLayout(g6)
+        f.addRow("振動分布", self.fit_vib)
+        f.addRow(self.fit_share)
+        f.addRow(self.fit_fwhm)
+        f.addRow(self.fit_shift)
+        f.addRow("ベースライン", self.fit_base)
+        f.addRow("除く範囲", self.fit_excl)
+        f.addRow(self.fit_hint)
+        f.addRow(self.fit_btn)
+
+        self.fit_table = W.QTableWidget(0, 3)
+        self.fit_table.setHorizontalHeaderLabels(["量", "値", "誤差"])
+        self.fit_table.verticalHeader().hide()
+        self.fit_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.fit_table.horizontalHeader().setSectionResizeMode(
+            0, W.QHeaderView.ResizeMode.Stretch)
+        self.fit_table.setColumnWidth(1, 76)
+        self.fit_table.setColumnWidth(2, 64)
+        self.fit_table.setMinimumHeight(230)
+        self.fit_notes = W.QLabel()
+        self.fit_notes.setWordWrap(True)
+        self.fit_save = W.QPushButton("結果を CSV に保存…")
+        self.fit_save.setEnabled(False)
+        g7 = W.QGroupBox("フィットの結果")
+        f = W.QFormLayout(g7)
+        f.addRow(self.fit_table)
+        f.addRow(self.fit_notes)
+        f.addRow(self.fit_save)
+
+        self.sharp_btn = W.QPushButton("分解能を上げて表示")
+        self.sharp_btn.setCheckable(True)
+        self.sharp_save = W.QPushButton("CSV に保存…")
+        self.sharp_save.setEnabled(False)
+        self.sharp_info = W.QLabel("装置関数を取り除いて線を細くします．線を見分けるための表示用で，"
+                                   "温度はフィットから求めてください．")
+        self.sharp_info.setWordWrap(True)
+        h = W.QHBoxLayout()
+        h.addWidget(self.sharp_btn, 1)
+        h.addWidget(self.sharp_save)
+        g8 = W.QGroupBox("デコンボリューション")
+        f = W.QFormLayout(g8)
+        f.addRow(h)
+        f.addRow(self.sharp_info)
+
+        def page(groups):
+            panel = W.QWidget()
+            v = W.QVBoxLayout(panel)
+            for g in groups:
+                v.addWidget(g)
+            v.addStretch(1)
+            area = W.QScrollArea()
+            area.setWidgetResizable(True)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            area.setWidget(panel)
+            return area
+
+        self.tabs = W.QTabWidget()
+        self.tabs.addTab(page((g1, g2, g3)), "計算")
+        self.tabs.addTab(page((g4, g5, g6, g7, g8)), "実測とフィット")
+        self.tabs.setMinimumWidth(360)
         dock = W.QDockWidget("設定")
         dock.setFeatures(W.QDockWidget.DockWidgetFeature.DockWidgetMovable)
-        dock.setWidget(scroll)
+        dock.setWidget(self.tabs)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
         self.system.activated.connect(self.on_system)
@@ -442,18 +519,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meas_axis.currentIndexChanged.connect(self.schedule)
         self.meas_btn.clicked.connect(self.open_measured)
         self.meas_clear.clicked.connect(self.clear_measured)
+        self.part_add.clicked.connect(self.add_part)
+        self.part_here.clicked.connect(self.add_current)
+        self.part_del.clicked.connect(self.remove_part)
+        self.fit_btn.clicked.connect(self.run_fit)
+        self.fit_save.clicked.connect(self.save_fit)
+        self.sharp_btn.toggled.connect(self.on_sharpen)
+        self.sharp_save.clicked.connect(self.save_sharp)
 
     def _build_plot(self):
         W = QtWidgets
-        pg.setConfigOptions(background="w", foreground="#333333", antialias=True)
+        pg.setConfigOptions(antialias=True)
         self.plot = pg.PlotWidget()
         self.plot.showGrid(x=True, y=True, alpha=0.15)
         self.plot.setLabel("left", "相対強度")
         self.legend = self.plot.addLegend(offset=(-10, 10))
-        self.c_stick = self.plot.plot(pen=pg.mkPen(COL_STICK, width=1), connect="pairs")
-        self.c_meas = self.plot.plot(pen=pg.mkPen(COL_MEAS, width=1))
-        self.c_sim = self.plot.plot(pen=pg.mkPen(COL_SIM, width=1), name="計算")
-        for c in (self.c_sim, self.c_meas):     # painting dominates the redraw time
+        self.c_stick = self.plot.plot(connect="pairs")
+        self.c_meas = self.plot.plot()
+        self.c_sharp = self.plot.plot()
+        self.c_sim = self.plot.plot(name="計算")
+        for c in (self.c_sim, self.c_meas, self.c_sharp):     # painting dominates the redraw time
             c.setDownsampling(auto=True, method="peak")
             c.setClipToView(True)
         self.marker = pg.InfiniteLine(angle=90, pen=pg.mkPen("#e08e0b", width=1.2))
@@ -463,8 +548,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resid.showGrid(x=True, y=True, alpha=0.15)
         self.resid.setLabel("left", "実測−計算")
         self.resid.setXLink(self.plot)
-        self.resid.addLine(y=0, pen=pg.mkPen("#bbbbbb"))
-        self.c_resid = self.resid.plot(pen=pg.mkPen("#555555", width=1))
+        self.zero = self.resid.addLine(y=0)
+        self.c_resid = self.resid.plot()
         for p in (self.plot, self.resid):
             p.getAxis("left").setWidth(62)
             # plain numbers: an automatic "x0.001" is easy to misread
@@ -520,6 +605,46 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table.clicked.connect(self.on_row)
         self.plot.scene().sigMouseMoved.connect(self.on_mouse)
 
+    def apply_theme(self, name):
+        self.theme = name if name in THEMES else "dark"
+        c = self.colors = THEMES[self.theme]
+        app = QtWidgets.QApplication.instance()
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark if self.theme == "dark"
+                                        else Qt.ColorScheme.Light)
+        # explicit colours: the Windows accent otherwise fills unchecked boxes and table rows
+        R, pal = QtGui.QPalette.ColorRole, QtGui.QPalette(QtGui.QColor(c["window"]))
+        for role, col in ((R.Window, c["window"]), (R.Base, c["base"]), (R.AlternateBase, c["alt"]),
+                          (R.Text, c["fore"]), (R.WindowText, c["fore"]), (R.ButtonText, c["fore"]),
+                          (R.ToolTipBase, c["alt"]), (R.ToolTipText, c["fore"]),
+                          (R.Highlight, "#2f6fb5"), (R.HighlightedText, "#ffffff"),
+                          (R.Accent, "#3b82c4")):
+            pal.setColor(role, QtGui.QColor(col))
+        faint = QtGui.QColor(c["faint"])
+        pal.setColor(R.PlaceholderText, faint)
+        for role in (R.Text, R.WindowText, R.ButtonText):
+            pal.setColor(QtGui.QPalette.ColorGroup.Disabled, role, faint)
+        app.setPalette(pal)
+        for p in (self.plot, self.resid):
+            p.setBackground(c["back"])
+            for side in ("left", "bottom"):
+                p.getAxis(side).setPen(c["fore"])
+                p.getAxis(side).setTextPen(c["fore"])
+        self.c_sim.setPen(pg.mkPen(c["sim"], width=1))
+        self.c_meas.setPen(pg.mkPen(c["meas"], width=1))
+        self.c_stick.setPen(pg.mkPen(c["stick"], width=1))
+        self.c_sharp.setPen(pg.mkPen(c["deconv"], width=1))
+        self.c_resid.setPen(pg.mkPen(c["resid"], width=1))
+        self.zero.setPen(pg.mkPen(c["zero"]))
+        for i, q in enumerate(self.part_curves):
+            q.setPen(pg.mkPen(c["parts"][i % len(c["parts"])], width=1))
+        self.legend.setLabelTextColor(c["fore"])
+        for _, label in self.legend.items:
+            label.setText(label.text, color=c["fore"])
+
+    def switch_theme(self):
+        self.apply_theme("light" if self.act_light.isChecked() else "dark")
+        self.settings.setValue("theme", self.theme)
+
     def _action(self, menu, text, slot, key=None):
         act = QtGui.QAction(text, self)
         if key:
@@ -539,9 +664,12 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         self._action(m, "終了", self.close, "Ctrl+Q")
         m = self.menuBar().addMenu("表示(&V)")
-        self.act_sticks = self._action(m, "線の位置を表示", self.schedule)
+        self.act_sticks = self._action(m, "線の位置を表示", self.timer.start)
         self.act_sticks.setCheckable(True)
         self._action(m, "範囲を設定値に戻す", self.reset_view, "Ctrl+0")
+        self.act_light = self._action(m, "明るい配色（論文の図など）", self.switch_theme)
+        self.act_light.setCheckable(True)
+        self.act_light.setChecked(self.settings.value("theme", "dark") == "light")
         m = self.menuBar().addMenu("設定(&S)")
         self._action(m, "Duo の実行ファイルを指定…", self.choose_duo)
 
@@ -647,6 +775,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.worker.source is not self.cfg:      # another system was chosen meanwhile
             return
         self.lines = lines
+        self.line_cache[config_key(self.worker.cfg, self.worker.method)] = lines
         text = [self.cfg.get("system", {}).get("validation", "")] + [f"警告：{n}" for n in notes]
         self.note.setText("\n".join(t for t in text if t))
         if self.auto_range:
@@ -715,11 +844,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 w.set(w.value() * scale)
             self.shift.setValue(0)
         self.marker.hide()
+        self.fit_result = None
+        self.sharp_btn.setChecked(False)
         self.redraw()
         self.reset_view()
 
     # ------------------------------------------------------------ drawing
     def schedule(self, *_):
+        """A control was changed: leave the fit display and redraw the calculation."""
+        self.fit_result = None
         self.timer.start()
 
     def intensity_args(self):
@@ -732,6 +865,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.stop()
         self.plot.setLabel("bottom", AXIS_LABEL[self.axis])
         lo, hi, fwhm = self.lo.value(), self.hi.value(), self.fwhm.value()
+        self.clear_parts()
+        self.draw_sharp()
         if self.lines is None or hi <= lo:
             for c in (self.c_sim, self.c_stick, self.c_meas, self.c_resid):
                 c.setData([], [])
@@ -743,9 +878,12 @@ class MainWindow(QtWidgets.QMainWindow):
         wl = self.fwhm_l.value() if profile == "voigt" else 0.0
         step = max(min(fwhm / 12, (hi - lo) / 1000), (hi - lo) / MAX_POINTS)
         self.x, self.y = convolve_lines(pos, self.inten, lo, hi, step, profile, fwhm, wl)
-        self.c_sim.setData(self.x, self.y)
         self.draw_sticks(pos, lo, hi)
-        self.draw_measured()
+        if self.fit_result is None:
+            self.c_sim.setData(self.x, self.y)
+            self.draw_measured()
+        else:
+            self.draw_fit()
         self.table_timer.start()
 
     def draw_sticks(self, pos, lo, hi):
@@ -760,6 +898,48 @@ class MainWindow(QtWidgets.QMainWindow):
         y[1::2] = self.inten[i] / top
         self.c_stick.setData(np.repeat(pos[i], 2), y)
 
+    def measured_on_axis(self):
+        """Measured spectrum on the current axis, with the manual correction."""
+        x, y = self.measured
+        ok = x > 0
+        x = convert_axis(x[ok], self.meas_axis.currentData(), self.axis) + self.shift.value()
+        o = np.argsort(x)
+        return x[o], y[ok][o]
+
+    def clear_parts(self):
+        for c in self.part_curves:
+            self.plot.removeItem(c)         # also removes the legend entry
+        self.part_curves = []
+
+    def draw_fit(self):
+        """Measured, total and the contribution of each system; maximum of the bands = 1."""
+        r = self.fit_result
+        x = r.x + r.shift
+        band = r.model - r.baseline
+        top = band[r.used].max() or 1.0
+        self.resid.show()
+        self.legend.removeItem(self.c_meas)
+        self.legend.addItem(self.c_meas, "実測")
+        self.c_meas.setData(x, (r.y - r.baseline) / top)
+        self.c_sim.setData(x, band / top)
+        self.c_resid.setData(x[r.used], r.residual[r.used] / top)
+        self.meas_info.setText(f"{self.meas_name}：{int(r.used.sum()):,} 点，"
+                               f"フィットの残差 rms {100 * r.rms:.2f} %")
+        if len(r.components) > 1:
+            for i, c in enumerate(r.components):
+                col = self.colors["parts"][i % len(self.colors["parts"])]
+                self.part_curves.append(self.plot.plot(x, c.curve / top, name=c.name,
+                                                       pen=pg.mkPen(col, width=1)))
+
+    def draw_sharp(self):
+        self.legend.removeItem(self.c_sharp)
+        if self.sharp is None:
+            self.c_sharp.setData([], [])
+            return
+        x, y, _ = self.sharp
+        self.c_sharp.setData(x, y / (y.max() or 1.0))
+        self.legend.addItem(self.c_sharp, "デコンボリューション")
+
     def draw_measured(self):
         self.resid.setVisible(self.measured is not None)
         self.legend.removeItem(self.c_meas)
@@ -768,11 +948,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.measured is None:
             return
         self.legend.addItem(self.c_meas, "実測")
-        x, y = self.measured
-        ok = x > 0
-        x = convert_axis(x[ok], self.meas_axis.currentData(), self.axis) + self.shift.value()
-        o = np.argsort(x)
-        x, y = x[o], y[ok][o]
+        x, y = self.measured_on_axis()
         m = (x >= self.x[0]) & (x <= self.x[-1])
         if m.sum() < 3:
             self.meas_info.setText(f"{self.meas_name}：設定した範囲にデータがありません")
@@ -832,6 +1008,183 @@ class MainWindow(QtWidgets.QMainWindow):
                      f"J′={L.J_u[i]:g} J″={L.J_l[i]:g}  {pos[i]:.4f}")
         self.cursor_label.setText(text)
 
+    # ------------------------------------------------------------ fit
+    def _append_part(self, part, text):
+        self.parts.append(part)
+        self.part_list.addItem(text)
+
+    def add_part(self, *_):
+        key = self.part_box.currentData()
+        cfg = systems.load_system(key)
+        sim = cfg["simulation"]
+        T = float(sim.get("T_rot", 1000.0))
+        self._append_part(dict(name=key, cfg=cfg, method="B", T_rot=T,
+                               T_vib=float(sim.get("T_vib") or max(T, 3000.0))),
+                          self.part_box.currentText())
+
+    def current_part(self):
+        """The system of the calculation tab, with edited levels and J limit."""
+        cfg = self.build_config()
+        key = self.system.currentData() or cfg["molecule"].get("name", "input")
+        return dict(name=key, cfg=cfg, method=self.method.currentData(),
+                    T_rot=self.trot.value(), T_vib=self.tvib.value())
+
+    def add_current(self, *_):
+        try:
+            part = self.current_part()
+        except ValueError as exc:
+            self.error("入力の誤り", str(exc))
+            return
+        self._append_part(part, f"{self.system.currentText()}  v′={self.vu.text()} "
+                                f"v″={self.vl.text()} J≤{self.jmax.value()}")
+
+    def remove_part(self, *_):
+        i = self.part_list.currentRow()
+        if i >= 0:
+            self.part_list.takeItem(i)
+            del self.parts[i]
+
+    def run_fit(self, *_):
+        if self.fit_worker is not None:
+            return
+        if self.measured is None:
+            self.error("フィット", "先に実測スペクトルを読み込んでください．")
+            return
+        try:
+            if not self.parts:
+                self.add_current()
+                if not self.parts:
+                    return
+            names, parts = [], []
+            for q in self.parts:                # same key twice: OH_AX, OH_AX (2)
+                names.append(q["name"])
+                n = names.count(q["name"])
+                parts.append(dict(q, name=q["name"] + (f" ({n})" if n > 1 else ""),
+                                  vib=self.fit_vib.currentData()))
+            profile, w = self.profile.currentData(), self.fwhm.value()
+            lorentz = {"gaussian": 0.0, "voigt": self.fwhm_l.value(), "lorentzian": w}[profile]
+            options = dict(fwhm=w / 4 if profile == "lorentzian" else w, fwhm_lorentz=lorentz,
+                           range=(self.lo.value(), self.hi.value()),
+                           exclude=parse_ranges(self.fit_excl.text()), axis=self.axis,
+                           baseline=self.fit_base.currentData(),
+                           fit_fwhm=self.fit_fwhm.isChecked(),
+                           fit_lorentz=self.fit_fwhm.isChecked() and lorentz > 0,
+                           fit_shift=self.fit_shift.isChecked(),
+                           share_T_rot=self.fit_share.isChecked())
+        except ValueError as exc:
+            self.error("入力の誤り", str(exc))
+            return
+        x, y = self.measured_on_axis()
+        self.fit_worker = FitWorker(x, y, parts, self.line_cache, options, self)
+        self.fit_worker.finished_ok.connect(self.on_fit)
+        self.fit_worker.failed.connect(self.on_fit_failed)
+        self.fit_worker.finished.connect(self.on_fit_finished)
+        self.fit_btn.setEnabled(False)
+        self.progress.show()
+        self.statusBar().showMessage("フィットしています…")
+        self.fit_worker.start()
+
+    def on_fit(self, result, seconds):
+        if self.measured is None or result.axis != self.axis:
+            return
+        self.saved_fit = result
+        self.fit_save.setEnabled(True)
+        rows = []
+        for name, v, e in result.rows():
+            for a, b in ((" T_rot (K)", " 回転温度 (K)"), (" T_vib (K)", " 振動温度 (K)"),
+                         (" share (%)", " 寄与 (%)"), ("FWHM Gauss", "線幅（ガウス）"),
+                         ("FWHM Lorentz", "線幅（ローレンツ）"), ("shift added to x", "波長の補正"),
+                         ("cm-1", "cm⁻¹"), ("N(v'=", "占有数 (v′=")):
+                name = name.replace(a, b)
+            if np.isfinite(e) and e > 0:
+                d = max(0, 1 - int(np.floor(np.log10(e))))
+                rows.append((name, f"{v:.{min(d, 6)}f}", f"{e:.2g}" if e < 100 else f"{e:.0f}"))
+            else:
+                rows.append((name, f"{v:.4g}", ""))
+        rows.append(("決定係数 R²", f"{result.r2:.5f}", ""))
+        rows.append(("残差 rms (%)", f"{100 * result.rms:.2f}", ""))
+        self.fit_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            for j, t in enumerate(row):
+                item = QtWidgets.QTableWidgetItem(t)
+                item.setToolTip(t)
+                if j:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                          | Qt.AlignmentFlag.AlignVCenter)
+                self.fit_table.setItem(i, j, item)
+        self.fit_notes.setText("\n".join(f"注意：{n}" for n in result.notes))
+        self.timer.stop()
+        self.fit_result = result
+        self.redraw()
+        self.reset_view()
+        self.statusBar().showMessage(f"フィットが終わりました（{seconds:.1f} 秒）")
+
+    def on_fit_failed(self, message, trace):
+        print(trace, file=sys.stderr)
+        self.statusBar().showMessage("フィットできませんでした")
+        self.error("フィットできませんでした", message)
+
+    def on_fit_finished(self):
+        self.fit_worker.deleteLater()
+        self.fit_worker = None
+        self.fit_btn.setEnabled(True)
+        if self.worker is None:
+            self.progress.hide()
+        self.fitted.emit()
+
+    def save_fit(self, *_):
+        def write(path):
+            self.saved_fit.write_csv(path)
+            q = pathlib.Path(path)
+            with open(q.with_name(q.stem + "_parameters.csv"), "w", newline="",
+                      encoding="utf-8-sig") as fh:
+                w = csv.writer(fh)
+                w.writerow(["quantity", "value", "error"])
+                w.writerows([n, f"{v:.8g}", f"{e:.3g}" if np.isfinite(e) else ""]
+                            for n, v, e in self.saved_fit.rows())
+                w.writerows([["R^2", f"{self.saved_fit.r2:.6f}", ""]]
+                            + [["note", n, ""] for n in self.saved_fit.notes])
+        self._save("フィットの結果を保存（曲線と _parameters.csv の2つ）", "fit.csv",
+                   "CSV (*.csv)", write)
+
+    def on_sharpen(self, on):
+        self.sharp = None
+        if on:
+            try:
+                if self.measured is None:
+                    raise ValueError("先に実測スペクトルを読み込んでください．")
+                r = self.fit_result
+                if r is not None:
+                    m = (r.x >= r.x[r.used][0]) & (r.x <= r.x[r.used][-1])
+                    x, y, b = (r.x + r.shift)[m], r.y[m], r.baseline[m]
+                    w, wl = r.fwhm, r.fwhm_lorentz
+                else:
+                    x, y = self.measured_on_axis()
+                    m = (x >= self.lo.value()) & (x <= self.hi.value())
+                    x, y, b = x[m], y[m], None
+                    profile = self.profile.currentData()
+                    w = self.fwhm.value()
+                    wl = {"gaussian": 0.0, "voigt": self.fwhm_l.value(), "lorentzian": w}[profile]
+                    w = w / 100 if profile == "lorentzian" else w
+                if len(x) < 10:
+                    raise ValueError("設定した範囲に実測データがありません．")
+                self.sharp = deconvolve(x, y, w, wl, baseline=b)
+                unit = "cm⁻¹" if self.axis == "wavenumber" else "nm"
+                self.statusBar().showMessage(
+                    f"デコンボリューション：装置関数の幅 {w:.4g} {unit}"
+                    f"（{'フィットの結果' if r is not None else '「計算」タブの値'}），"
+                    f"反復 {self.sharp[2]} 回")
+            except ValueError as exc:
+                self.error("デコンボリューション", str(exc))
+                with QtCore.QSignalBlocker(self.sharp_btn):
+                    self.sharp_btn.setChecked(False)
+        self.sharp_save.setEnabled(self.sharp is not None)
+        self.draw_sharp()
+
+    def save_sharp(self, *_):
+        self._save("デコンボリューションの結果を保存", "deconvolved.csv", "CSV (*.csv)",
+                   lambda p: write_spectrum(self.sharp[0], self.sharp[1], p, self.axis))
+
     # ------------------------------------------------------------ files
     def open_measured(self, *_):
         p, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -848,10 +1201,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meas_name = pathlib.Path(path).name
         self.meas_info.setText(self.meas_name)
         self.meas_clear.setEnabled(True)
+        self.fit_result = None
+        self.sharp_btn.setChecked(False)
         self.redraw()
 
     def clear_measured(self, *_):
-        self.measured = None
+        self.measured = self.fit_result = None
+        self.sharp_btn.setChecked(False)
         self.meas_clear.setEnabled(False)
         self.meas_info.setText("読み込んでいません")
         self.redraw()
@@ -902,6 +1258,9 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.warning(self, title, text)
 
     def closeEvent(self, event):
+        if self.fit_worker is not None:
+            self.hide()
+            self.fit_worker.wait()
         if self.worker is not None:
             self.again = False
             self.hide()
@@ -916,7 +1275,6 @@ def main(argv=None):
     a = ap.parse_args(argv)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
-    app.styleHints().setColorScheme(Qt.ColorScheme.Light)     # matches the white plot
     win = MainWindow(a.system, a.input)
     win.show()
     return app.exec()
