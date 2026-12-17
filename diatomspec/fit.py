@@ -54,7 +54,8 @@ def read_spectrum(path) -> tuple[np.ndarray, np.ndarray]:
     """First two numeric columns of a text/CSV file; other lines are skipped.
 
     Files whose first column is a running channel number (0, 1, 2, ...) followed by
-    wavelength and intensity are recognised."""
+    wavelength and intensity are recognised. Streak camera matrices (first row "ns|nm"
+    and wavelengths) give their spectrum averaged over time."""
     raw = pathlib.Path(path).read_bytes()
     for enc in ("utf-8-sig", "cp932", "latin-1"):
         try:
@@ -62,6 +63,9 @@ def read_spectrum(path) -> tuple[np.ndarray, np.ndarray]:
             break
         except UnicodeDecodeError:
             continue
+    from .streak import looks_like_streak, parse_streak
+    if looks_like_streak(text):
+        return parse_streak(text).spectrum()
     rows = []
     for line in text.splitlines():
         row = []

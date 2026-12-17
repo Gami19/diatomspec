@@ -32,6 +32,7 @@ from . import __version__, systems
 from .cli import compute_rows
 from . import calibrate
 from .saturation import detect_saturation
+from .streak import is_streak_file, read_streak
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
                   read_spectrum)
 from .spectrum import add_intensities, convolve_lines, write_lines, write_spectrum
@@ -101,7 +102,19 @@ def scale_to(measured, model):
     return (a, b) if a > 0 else (0.0, float(np.mean(measured)))
 
 
-SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv")
+SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv", ".dac")
+
+
+def on_axis(data, unit, cal, axis, shift, index=False):
+    """Measured (x, y) as read -> positions on axis, calibrated, with the manual shift,
+    sorted. index: also the indices of the points in the data as read."""
+    x, y = data
+    ok = np.flatnonzero(x > 0)
+    x = convert_axis(x[ok], unit, "wavelength_air")
+    x, y = cal.apply(x, y[ok])
+    x = convert_axis(x, "wavelength_air", axis) + shift
+    o = np.argsort(x)
+    return (x[o], y[o], ok[o]) if index else (x[o], y[o])
 
 
 def list_folder(folder, words=()):
@@ -364,6 +377,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cal = calibrate.Calibration()
         self.lamp, self.table_kind, self.lamp_path = None, "", None
         self.preview = self.folder = self.saturation = None
+        self.streak = self.streak_range = self.streak_key = None
         self.sat_regions = []
         self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
@@ -374,6 +388,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table_timer = self._timer(250, self.update_table)
         self._build_controls()
         self._build_plot()
+        from .streak_gui import StreakWindow
+        self.streak_win = StreakWindow(self)
         self._build_menu()
         self.apply_theme(self.settings.value("theme", "dark"))
         if toml:
@@ -805,6 +821,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.legend.setLabelTextColor(c["fore"])
         for _, label in self.legend.items:
             label.setText(label.text, color=c["fore"])
+        if hasattr(self, "streak_win"):
+            self.streak_win.apply_theme()
+            self.streak_win.draw_series()
 
     def switch_theme(self):
         self.apply_theme("light" if self.act_light.isChecked() else "dark")
@@ -835,6 +854,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act_sticks = self._action(m, "線の位置を表示", self.timer.start)
         self.act_sticks.setCheckable(True)
         self._action(m, "範囲を設定値に戻す", self.reset_view, "Ctrl+0")
+        self.act_streak = self._action(m, "ストリーク画像を表示", self.show_streak, "Ctrl+T")
+        self.act_streak.setEnabled(False)
         self.act_light = self._action(m, "明るい配色（論文の図など）", self.switch_theme)
         self.act_light.setCheckable(True)
         self.act_light.setChecked(self.settings.value("theme", "dark") == "light")
@@ -1024,6 +1045,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def redraw(self):
         self.timer.stop()
+        if self.streak is not None:
+            cal = self.active_calibration().wavelength
+            key = (self.axis, self.shift.value(), self.meas_axis.currentData(),
+                   None if cal is None else (tuple(cal.coef), cal.center, cal.half))
+            if key != self.streak_key:
+                self.streak_key = key
+                self.streak_win.redraw_all()
         self.plot.setLabel("bottom", AXIS_LABEL[self.axis])
         lo, hi, fwhm = self.lo.value(), self.hi.value(), self.fwhm.value()
         self.clear_parts()
@@ -1080,11 +1108,60 @@ class MainWindow(QtWidgets.QMainWindow):
     def measured_on_axis(self, data=None, index=False):
         """Measured spectrum (or data) on the current axis, calibrated, with the manual
         correction. index: also return the indices of the points in the data as read."""
-        x, y, i = self.measured_in_air(data, index=True)
-        x, y = self.active_calibration().apply(x, y)
-        x = convert_axis(x, "wavelength_air", self.axis) + self.shift.value()
-        o = np.argsort(x)
-        return (x[o], y[o], i[o]) if index else (x[o], y[o])
+        return on_axis(self.measured if data is None else data, self.meas_axis.currentData(),
+                       self.active_calibration(), self.axis, self.shift.value(), index)
+
+    # ------------------------------------------------------------ streak camera
+    def meas_label(self):
+        if self.streak is not None and self.streak_range:
+            t0, t1 = self.streak_range
+            return f"{self.meas_name}（{t0:g}～{t1:g} {self.streak.time_unit}）"
+        return self.meas_name
+
+    def axis_label(self):
+        return AXIS_LABEL[self.axis]
+
+    def streak_axis(self, wl):
+        """Columns of a streak image on the current axis (unsorted)."""
+        x = convert_axis(np.asarray(wl, float), self.meas_axis.currentData(), "wavelength_air")
+        x = self.active_calibration().correct_x(x)
+        return convert_axis(x, "wavelength_air", self.axis) + self.shift.value()
+
+    def streak_preparer(self):
+        """Function (x, y) as read -> (x, y, drop) for fits outside the main thread;
+        takes the settings as they are now."""
+        unit, cal, axis, shift = (self.meas_axis.currentData(), self.active_calibration(),
+                                  self.axis, self.shift.value())
+        mask = None if self.saturation is None else self.saturation.mask.copy()
+
+        def prepare(data):
+            x, y, i = on_axis(data, unit, cal, axis, shift, index=True)
+            return x, y, (None if mask is None or len(mask) != len(data[0]) else mask[i])
+        return prepare
+
+    def show_streak(self, *_):
+        if self.streak is None:
+            self.error("ストリーク", "ストリークカメラのデータを読み込んでいません．")
+            return
+        self.streak_win.show()
+        self.streak_win.raise_()
+        self.streak_win.activateWindow()
+
+    def set_streak_range(self, t0, t1):
+        """Measured spectrum = mean of the streak rows from t0 to t1."""
+        if self.streak is None:
+            return
+        try:
+            self.measured = self.streak.spectrum(t0, t1)
+        except ValueError as exc:
+            self.statusBar().showMessage(str(exc))
+            return
+        self.streak_range = (t0, t1)
+        self.meas_info.setText(f"{self.meas_name}（{t0:g}～{t1:g} {self.streak.time_unit} の平均）")
+        self.fit_result = None
+        self.sharp_btn.setChecked(False)
+        self.update_saturation()
+        self.redraw()
 
     # ------------------------------------------------------------ saturation
     def update_saturation(self, *_):
@@ -1153,7 +1230,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_meas.setData(x, (r.y - r.baseline) / top)
         self.c_sim.setData(x[inside], band[inside] / top)
         self.c_resid.setData(x[r.used], r.residual[r.used] / top)
-        self.meas_info.setText(f"{self.meas_name}：{int(r.used.sum()):,} 点，"
+        self.meas_info.setText(f"{self.meas_label()}：{int(r.used.sum()):,} 点，"
                                f"フィットの残差 rms {100 * r.rms:.2f} %")
         if len(r.components) > 1:
             for i, c in enumerate(r.components):
@@ -1182,20 +1259,20 @@ class MainWindow(QtWidgets.QMainWindow):
         x, y = self.measured_on_axis()
         m = (x >= self.x[0]) & (x <= self.x[-1])
         if m.sum() < 3:
-            self.meas_info.setText(f"{self.meas_name}：設定した範囲にデータがありません")
+            self.meas_info.setText(f"{self.meas_label()}：設定した範囲にデータがありません")
             return
         x, y = x[m], y[m]
         model = np.interp(x, self.x, self.y)
         a, b = scale_to(y, model)
         if a <= 0:
             self.c_meas.setData(x, (y - y.min()) / (np.ptp(y) or 1))
-            self.meas_info.setText(f"{self.meas_name}：計算と形が合いません（最大値で規格化）")
+            self.meas_info.setText(f"{self.meas_label()}：計算と形が合いません（最大値で規格化）")
             return
         y = (y - b) / a
         r = y - model
         self.c_meas.setData(x, y)
         self.c_resid.setData(x, r)
-        self.meas_info.setText(f"{self.meas_name}：{len(x):,} 点，残差 rms "
+        self.meas_info.setText(f"{self.meas_label()}：{len(x):,} 点，残差 rms "
                                f"{100 * np.sqrt(np.mean(r ** 2)):.2f} %\n"
                                "倍率とベースラインは最小二乗で自動調整")
 
@@ -1291,10 +1368,27 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.measured is None:
             self.error("フィット", "先に実測スペクトルを読み込んでください．")
             return
+        setup = self.fit_setup()
+        if setup is None:
+            return
+        parts, options = setup
+        x, y, i = self.measured_on_axis(index=True)
+        options["drop"] = self.saturated(i)
+        self.fit_worker = FitWorker(x, y, parts, self.line_cache, options, self)
+        self.fit_worker.finished_ok.connect(self.on_fit)
+        self.fit_worker.failed.connect(self.on_fit_failed)
+        self.fit_worker.finished.connect(self.on_fit_finished)
+        self.fit_btn.setEnabled(False)
+        self.progress.show()
+        self.statusBar().showMessage("フィットしています…")
+        self.fit_worker.start()
+
+    def fit_setup(self):
+        """(parts, fit_spectrum options) from the fit settings, or None (error shown)."""
         try:
             parts = self.fit_parts(self.fit_vib.currentData())
             if not parts:
-                return
+                return None
             profile, w = self.profile.currentData(), self.fwhm.value()
             lorentz = {"gaussian": 0.0, "voigt": self.fwhm_l.value(), "lorentzian": w}[profile]
             options = dict(fwhm=w / 4 if profile == "lorentzian" else w, fwhm_lorentz=lorentz,
@@ -1307,17 +1401,8 @@ class MainWindow(QtWidgets.QMainWindow):
                            share_T_rot=self.fit_share.isChecked())
         except ValueError as exc:
             self.error("入力の誤り", str(exc))
-            return
-        x, y, i = self.measured_on_axis(index=True)
-        options["drop"] = self.saturated(i)
-        self.fit_worker = FitWorker(x, y, parts, self.line_cache, options, self)
-        self.fit_worker.finished_ok.connect(self.on_fit)
-        self.fit_worker.failed.connect(self.on_fit_failed)
-        self.fit_worker.finished.connect(self.on_fit_finished)
-        self.fit_btn.setEnabled(False)
-        self.progress.show()
-        self.statusBar().showMessage("フィットしています…")
-        self.fit_worker.start()
+            return None
+        return parts, options
 
     def on_fit(self, result, seconds):
         if self.measured is None or result.axis != self.axis:
@@ -1935,7 +2020,9 @@ class MainWindow(QtWidgets.QMainWindow):
                          fwhm_lorentz=self.fwhm_l.value()),
             "measured": dict(file=ref(self.meas_path), unit=self.meas_axis.currentData(),
                              shift=self.shift.value(), saturation=self.sat_mode.currentData(),
-                             saturation_level=self.sat_level.value()),
+                             saturation_level=self.sat_level.value(),
+                             streak=self.streak_win.settings() if self.streak is not None
+                             else None),
             "fit": dict(parts=[dict(p, label=self.part_list.item(i).text())
                                for i, p in enumerate(self.parts)],
                         vib=self.fit_vib.currentData(), share_T_rot=self.fit_share.isChecked(),
@@ -2057,7 +2144,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sat_level.setValue(float(m.get("saturation_level", self.sat_level.value())))
         f = find(m.get("file"), "実測スペクトル")
         if f:
-            self.load_measured(str(f))
+            self.load_measured(str(f), m.get("streak"))
         else:
             self.clear_measured()
         # ---- calibration
@@ -2133,19 +2220,36 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_measured(self, *_):
         p, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "実測スペクトル", str(self.folder or ""),
-            "テキスト・CSV (*.csv *.txt *.dat *.asc *.tsv);;すべて (*)")
+            "テキスト・CSV (*.csv *.txt *.dat *.asc *.tsv);;"
+            "ストリークカメラ (*.dac *.txt);;すべて (*)")
         if p:
             self.load_measured(p)
 
-    def load_measured(self, path):
+    def load_measured(self, path, streak=None):
+        """streak: settings of the streak window to restore (time range, series)."""
         try:
-            self.measured = read_spectrum(path)
+            if is_streak_file(path):
+                s = read_streak(path)
+                t = (streak or {}).get("range") or (s.time[0], s.time[-1])
+                self.measured = s.spectrum(*t)
+            else:
+                s, self.measured = None, read_spectrum(path)
         except (OSError, ValueError) as exc:
             self.error("実測スペクトルを読めません", str(exc))
             return
         self.meas_name = pathlib.Path(path).name
         self.meas_path = str(pathlib.Path(path).resolve())
         self.meas_info.setText(self.meas_name)
+        self.streak, self.streak_key = s, None
+        self.act_streak.setEnabled(s is not None)
+        if s is None:
+            self.streak_range = None
+            self.streak_win.hide()
+        else:
+            self.streak_range = tuple(t)
+            self.meas_info.setText(f"{self.meas_name}（{t[0]:g}～{t[1]:g} {s.time_unit} の平均）")
+            self.streak_win.set_streak(s, self.streak_range, streak)
+            self.show_streak()
         self.mark_loaded()
         self.meas_clear.setEnabled(True)
         self.fit_result = None
@@ -2156,6 +2260,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def clear_measured(self, *_):
         self.measured = self.fit_result = None
         self.meas_path = None
+        if self.streak is not None:
+            self.streak_win.stop_series()
+            self.streak_win.hide()
+        self.streak = self.streak_range = None
+        self.act_streak.setEnabled(False)
         self.mark_loaded()
         self.update_saturation()
         self.sharp_btn.setChecked(False)
@@ -2201,6 +2310,8 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.warning(self, title, text)
 
     def closeEvent(self, event):
+        self.streak_win.stop_series()
+        self.streak_win.close()
         for w in (self.fit_worker, self.cal_worker):
             if w is not None:
                 self.hide()

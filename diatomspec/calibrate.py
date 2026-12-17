@@ -64,6 +64,15 @@ class Polynomial:
         t = (np.clip(x, self.lo, self.hi) - self.center) / self.half
         return np.polynomial.polynomial.polyval(t, self.coef)
 
+    def linear(self, x):
+        """Beyond the outermost points continued as a straight line with the slope at the
+        edge (an axis that is off in scale stays off in scale outside the points)."""
+        x = np.asarray(x, float)
+        c = np.clip(x, self.lo, self.hi)
+        d = np.polynomial.polynomial.polyder(self.coef) if len(self.coef) > 1 else [0.0]
+        slope = np.polynomial.polynomial.polyval((c - self.center) / self.half, d) / self.half
+        return self(x) + slope * (x - c)
+
 
 @dataclass
 class Calibration:
@@ -76,7 +85,7 @@ class Calibration:
 
     def correct_x(self, x):
         x = np.asarray(x, float)
-        return x + self.wavelength(x) if self.wavelength else x
+        return x + self.wavelength.linear(x) if self.wavelength else x
 
     def response(self, x):
         """Relative response at corrected wavelengths (maximum 1 in the valid range)."""
@@ -157,6 +166,8 @@ class LampResult:
     step: float = float("nan")       # pixel spacing (nm)
     fit_notes: list = field(default_factory=list)
     saturation: Saturation | None = None
+    scale: float = 1.0               # true = scale * x + offset, when the lines were matched
+    offset: float = 0.0
 
     @property
     def used(self):
@@ -219,15 +230,95 @@ class LampResult:
         return p
 
 
-def fit_lamp(x, y, lines=None, search: float = 0.4, saturation="auto") -> LampResult:
+def _match_lines(x, y, lines, max_scale=0.15, min_lines=3):
+    """(scale, offset) with true = scale * x + offset that puts the most strong peaks on
+    reference lines, or None. Used when the axis is too far off for a local search."""
+    sigma = noise_level(y)
+    floor = float(np.median(y))
+    step = float(np.median(np.diff(x)))
+    idx = [i for i in np.arange(2, len(y) - 2)
+           if y[i] == y[i - 2:i + 3].max() and y[i] - floor > 15 * sigma]
+    idx = sorted(idx, key=lambda i: -y[i])[:12]
+    if len(idx) < min_lines:
+        return None
+    pk = []
+    for i in idx:                                    # parabola through the top three points
+        a, b, c = y[i - 1], y[i], y[i + 1]
+        d = a - 2 * b + c
+        pk.append(x[i] + (0.5 * (a - c) / d * step if d < 0 else 0.0))
+    pk = np.array(pk)
+    hgt = np.array([y[i] - floor for i in idx])
+    hgt = hgt / hgt.sum()
+    # only the strong, isolated lines: a weak neighbour would be matched as well as any
+    refs = np.array(sorted(r for r in lines if lines[r]) or sorted(lines))
+    tol = max(3 * step, 0.15)
+    best = None
+    for i in np.arange(len(pk)):
+        for j in np.arange(len(pk)):
+            if pk[j] <= pk[i]:
+                continue
+            for a in np.arange(len(refs)):
+                for b in np.arange(a + 1, len(refs)):
+                    s = (refs[b] - refs[a]) / (pk[j] - pk[i])
+                    if abs(s - 1) > max_scale:
+                        continue
+                    c = refs[a] - s * pk[i]
+                    d = np.abs((s * pk + c)[:, None] - refs[None, :]).min(axis=1)
+                    hit = d < tol
+                    # most of the light on reference lines, then the most lines
+                    score = (round(float(hgt[hit].sum()), 2), int(hit.sum()), -abs(s - 1))
+                    if best is None or score > best[0]:
+                        best = (score, s, c)
+    if best is None or best[0][1] < min_lines:
+        return None
+    # least squares over all matched peaks
+    s, c = best[1], best[2]
+    m = s * pk + c
+    k = np.abs(m[:, None] - refs[None, :]).argmin(axis=1)
+    ok = np.abs(m - refs[k]) < tol
+    s, c = np.polyfit(pk[ok], refs[k][ok], 1)
+    return float(s), float(c)
+
+
+def fit_lamp(x, y, lines=None, search: float = 0.4, saturation="auto",
+             match="auto") -> LampResult:
     """Fit a Gaussian to every reference line found within +-search nm.
 
     saturation  "auto": detect saturated lines; "off"; or the saturation level (counts)
+    match       "auto": if fewer than two lines are found where they should be, match the
+                pattern of strong peaks to the reference lines (axis off by up to 15 % in
+                scale); True: always; False: never. The line widths are then in corrected
+                nm, the measured positions stay on the axis of the data.
     """
     x, y = np.asarray(x, float), np.asarray(y, float)
+    o = np.argsort(x, kind="stable")
+    x, y = x[o], y[o]
     sat = None if saturation == "off" else detect_saturation(
         x, y, None if saturation == "auto" else float(saturation))
     lines = HG_LINES if lines is None else lines
+    r = _fit_lamp(x, y, lines, search, sat)
+    if match is True or (match == "auto" and (r is None or sum(l.good for l in r.lines) < 2)):
+        m = _match_lines(x, y, lines)
+        if m is not None and (abs(m[0] - 1) > 1e-4 or abs(m[1] + (m[0] - 1) * x.mean()) > search / 4):
+            s, c = m
+            r2 = _fit_lamp(s * x + c, y, lines, search, sat)
+            if r2 is not None and (r is None or sum(l.good for l in r2.lines)
+                                   > sum(l.good for l in r.lines)):
+                for l in r2.lines:                  # positions back on the axis of the data
+                    l.measured, l.error = (l.measured - c) / s, l.error / s
+                r2.scale, r2.offset, r2.step = s, c, r2.step / s
+                r2.fit_notes.insert(0, f"波長軸の目盛りが合っていないため，強い線の並びから水銀線を"
+                                       f"対応づけました（倍率 {s:.4f}，{x.mean():.1f} nm で "
+                                       f"{s * x.mean() + c - x.mean():+.2f} nm）．線幅は補正後の nm です")
+                r2._summarise()
+                r = r2
+    if r is None:
+        raise ValueError("水銀の輝線が見つかりません（波長範囲とデータを確かめてください）")
+    return r
+
+
+def _fit_lamp(x, y, lines, search, sat):
+    """Line fits on the axis x as it is; None if no line is found."""
     sigma = noise_level(y)
     step = float(np.median(np.diff(x)))
     found, notes = [], []
@@ -272,7 +363,7 @@ def fit_lamp(x, y, lines=None, search: float = 0.4, saturation="auto") -> LampRe
         found.append(LampLine(r, float(s.x[1]), float(e[1]), abs(float(s.x[2])), float(e[2]),
                               float(s.x[0]), not reason, not reason, reason))
     if not found:
-        raise ValueError("水銀の輝線が見つかりません（波長範囲とデータを確かめてください）")
+        return None
     if sat is not None:
         notes.insert(0, sat.describe() + "（その線は自動では線幅に使いません）")
     out = LampResult(found, np.nan, np.nan, [], step, notes, sat)
@@ -339,13 +430,64 @@ def _in_range(x, y, range):
     return x, y
 
 
+def coarse_axis(x, y, systems, fwhm: float, max_scale: float = 0.1, max_shift: float = 3.0,
+                T_rot: float = 400.0, T_vib: float = 3000.0):
+    """Linear axis correction (Polynomial) that best correlates the data with a spectrum
+    calculated at T_rot, T_vib; with the correlation of the best and of no correction.
+
+    Searches scales within 1 +- max_scale (about the centre of the data) and shifts within
+    +- max_shift nm, for axes too far off for the band-head windows.
+    """
+    x, y = _in_range(x, y, None)
+    comps = _components(systems)
+    span = x[-1] - x[0]
+    xc, half = (x[0] + x[-1]) / 2, span / 2
+    pad = half * max_scale + max_shift + 10 * fwhm
+    grid = _Grid(x[0] - pad, x[-1] + pad, fwhm / 10)
+    z = np.zeros(grid.n)
+    for c in comps:
+        L = c.lines
+        w = L.intensity(T_rot=T_rot, T_vib=T_vib, units=c.units)
+        part = grid.broaden(grid.sticks(grid.locate(L.pos["wavelength_air"]), w), fwhm, 0.0)
+        z += part / (part.max() or 1.0)
+    d = y - np.median(y)
+    d /= np.linalg.norm(d) or 1.0
+
+    def corr(s, o):
+        m = np.interp(xc + s * (x - xc) + o, grid.x, z)
+        m = m - m.mean()
+        return float(m @ d) / (np.linalg.norm(m) or 1.0)
+    best, s0, o0 = -2.0, 1.0, 0.0
+    for ds, do, ns, no in ((fwhm / 4 / half, fwhm / 4, int(max_scale * half / (fwhm / 4)),
+                            int(max_shift / (fwhm / 4))), (fwhm / 20 / half, fwhm / 20, 6, 6)):
+        c0, d0 = s0, o0
+        for s in c0 + ds * np.arange(-ns, ns + 1):
+            for o in d0 + do * np.arange(-no, no + 1):
+                q = corr(s, o)
+                if q > best:
+                    best, s0, o0 = q, s, o
+    p = Polynomial([float(o0), float((s0 - 1) * half)], float(xc), float(half),
+                   float(x[0]), float(x[-1]))
+    p.notes.append(f"粗い合わせ：倍率 {s0:.4f}，中央 {xc:.1f} nm で {o0:+.2f} nm")
+    return p, best, corr(1.0, 0.0)
+
+
 def wavelength_from_bands(x, y, systems, fwhm: float, degree: int = 2, range=None,
-                          baseline: int = 1) -> Polynomial:
-    """Axis correction (nm to add) from the heads of the bands of the given systems."""
+                          baseline: int = 1, coarse: bool = True) -> Polynomial:
+    """Axis correction (nm to add) from the heads of the bands of the given systems.
+
+    coarse  first align the data with a calculated spectrum by scale and shift (axes
+            off by several percent or more than about 2 FWHM); used only when it
+            correlates clearly better than the axis as it is
+    """
     x0, y = _in_range(x, y, range)
     comps = _components(systems)
     sigma = noise_level(y)
-    corr = None
+    corr, start_note = None, None
+    if coarse:
+        start, good, plain = coarse_axis(x0, y, comps, fwhm)
+        if good > plain + 0.02:
+            corr, start_note = start, start.notes[0]
     for _ in (0, 1, 2):                  # the corrected axis improves the model, and so on
         x = x0 + (corr(x0) if corr else 0.0)
         r, bands = _global_fit(x, y, comps, fwhm, baseline)
@@ -393,6 +535,11 @@ def wavelength_from_bands(x, y, systems, fwhm: float, degree: int = 2, range=Non
     corr.points = [dict(name=pts[i]["name"], reference=pts[i]["reference"],
                         measured=float(raw[i]), offset=float(off[i]), error=pts[i]["error"],
                         residual=float(res[i])) for i in order]
+    if start_note:
+        corr.notes.insert(0, start_note)
+        scale = 1 + start.coef[1] / start.half
+        if degree == 0 and abs(scale - 1) > 0.005:
+            corr.notes.append(f"波長軸の倍率が {scale:.3f} ずれています．補正の式を1次以上にしてください")
     if len(pts) == degree + 1:
         corr.notes.append("点数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
     if corr.rms > 0.15 * w:

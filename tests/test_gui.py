@@ -413,3 +413,89 @@ class TestSessionAndSaturation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestStreakWindow(unittest.TestCase):
+    def test_streak_window(self):
+        from tests.test_streak import make_streak
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        def wait(cond, n=1500):
+            for _ in range(n):
+                app.processEvents()
+                QtCore.QThread.msleep(20)
+                if cond():
+                    return
+
+        text, t, x, tv = make_streak(n_t=24)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "n2.dac").write_text(text, encoding="latin-1")
+            (d / "plain.csv").write_text("\n".join(f"{v},{1 + v % 3}" for v in range(300, 400)))
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            sw = win.streak_win
+            try:
+                wait(lambda: win.worker is None and win.lines is not None)
+                self.assertFalse(win.act_streak.isEnabled())
+                win.lo.setValue(356)
+                win.hi.setValue(412)
+                win.fwhm.set(0.75)
+                win.load_measured(str(d / "n2.dac"))
+                self.assertIsNotNone(win.streak)
+                self.assertTrue(win.act_streak.isEnabled())
+                np.testing.assert_allclose(win.measured[1], win.streak.data.mean(axis=0))
+                # image drawn on even axes although the rows are uneven
+                self.assertEqual(sw.image.image.shape, win.streak.data.shape)
+                # a time window makes the measured spectrum
+                sw.t0.setValue(1.0)
+                sw.t1.setValue(2.0)
+                wait(lambda: win.streak_range == (1.0, 2.0), 100)
+                m = (t >= 1.0) & (t <= 2.0)
+                np.testing.assert_allclose(win.measured[1], win.streak.data[m].mean(axis=0))
+                self.assertIn("1～2 ns", win.meas_info.text())
+                # time profile of the chosen wavelengths
+                sw.w0.setValue(375)
+                sw.w1.setValue(381)
+                self.assertEqual(len(sw.c_prof.getData()[1]), len(t))
+                # fits over time with the settings of the main window
+                win.part_box.setCurrentIndex(win.part_box.findData("N2_SPS"))
+                win.add_part()
+                sw.s_from.setValue(0)
+                sw.s_to.setValue(4)
+                sw.s_width.setValue(2)
+                self.assertIn("2 回", sw.s_count.text())
+                sw.run_series()
+                wait(lambda: sw.worker is None)
+                self.assertEqual(errors, [])
+                self.assertEqual(len(sw.series), 2)
+                self.assertTrue(all(r is not None for _, _, r, _ in sw.series))
+                self.assertEqual(sw.table.rowCount(), 2)
+                self.assertIn("回転温度", sw.quantity.currentText())
+                self.assertEqual(len(sw.res_scatter.getData()[0]), 2)
+                # the axis follows the main window: a manual shift moves the image
+                left = sw.image.mapRectToParent(sw.image.boundingRect()).left()
+                win.shift.setValue(1.0)
+                win.redraw()
+                self.assertAlmostEqual(sw.image.mapRectToParent(sw.image.boundingRect()).left(),
+                                       left + 1.0, places=3)
+                win.shift.setValue(0.0)
+                # work state keeps the time window and the series settings
+                path = d / "state.json"
+                self.assertTrue(win.write_session(path))
+                sw.t0.setValue(0.0)
+                sw.s_width.setValue(1.0)
+                wait(lambda: win.streak_range == (0.0, 2.0), 100)
+                self.assertTrue(win.read_session(path))
+                wait(lambda: win.worker is None and win.fit_worker is None)
+                self.assertEqual(win.streak_range, (1.0, 2.0))
+                self.assertEqual(sw.s_width.value(), 2.0)
+                # an ordinary spectrum closes the streak view
+                win.load_measured(str(d / "plain.csv"))
+                self.assertIsNone(win.streak)
+                self.assertFalse(sw.isVisible())
+                self.assertFalse(win.act_streak.isEnabled())
+            finally:
+                win.close()
