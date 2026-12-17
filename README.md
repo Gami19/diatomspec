@@ -117,6 +117,44 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 ![OH A-X](docs/oh_ax.png)
 ![CN violet](docs/cn_violet.png)
 
+## 発光系ライブラリ（名前で呼び出し）
+
+主要な二原子分子の発光系 23 種の定数を [diatomspec/data/systems](diatomspec/data/systems) にまとめてあり、名前で呼び出して計算できます。
+
+```python
+from diatomspec import systems
+systems.list_systems()                                   # 一覧
+r = systems.simulate("C2_Swan", T_rot=4000, T_vib=6000, fwhm=0.1)
+r["x"], r["y"], r["lines"]                               # スペクトルと線リスト
+cfg = systems.load_system("OH_AX")                       # 入力の辞書（自由に編集可）
+```
+
+```powershell
+python -m diatomspec --list-systems
+python -m diatomspec --system NH_AX --T-rot 3000 --fwhm 0.05 --plot nh.png
+```
+
+| 分子 | 系（キー） |
+|---|---|
+| N₂ | `N2_SPS`（C–B）、`N2_FPS`（B–A） |
+| N₂⁺ | `N2p_FNS`（B–X）、`N2p_Meinel`（A–X） |
+| OH | `OH_AX` |
+| CN | `CN_violet`（B–X）、`CN_red`（A–X） |
+| CH | `CH_AX`（431 nm）、`CH_BX`（389 nm）、`CH_CX`（314 nm） |
+| C₂ | `C2_Swan`（d–a）、`C2_DeslandresDAzambuja`（C–A）、`C2_Mulliken`（D–X）、`C2_Phillips`（A–X） |
+| CO | `CO_Angstrom`（B–A）、`CO_3rdPositive`（b–a）、`CO_4thPositive`（A–X、真空紫外） |
+| NO | `NO_gamma`（A–X）、`NO_beta`（B–X） |
+| O₂ / O₂⁺ | `O2_SchumannRunge`（B–X）、`O2p_FNS`（b–a） |
+| NH | `NH_AX` |
+| AlO | `AlO_BX` |
+
+- **定数の出典**：N₂ の 2 系・N₂⁺ FNS・OH・CN violet は `examples/` の詳しい入力（v ごとの定数）をそのまま使っています。残りの 18 系は [tools/build_systems.py](tools/build_systems.py) が NIST WebBook の Huber–Herzberg の表（[tools/nist_diatomic.py](tools/nist_diatomic.py) で取得）から生成したもので、スピン–軌道定数 A、λ、γ、Λ型二重項 q は表の脚注から手で写し、各ファイルの `[system].notes` に脚注番号を書いてあります。
+- **位置の決め方**：上の状態の v=0 は、表に載っている測定値の帯原点 ν₀₀ に合わせています。Te から計算した ν₀₀ との差（転記の検算）は各ファイルの `nu00_from_Te` にあり、15 系で 1 cm⁻¹ 以内でした。例外は CH B–X（B 状態の定数が不確か）、CO Ångström（表の ν₀₀ が摂動補正前）、NO の 2 系（表の ν₀₀ の原点が X²Π₃/₂ のため、Te から配置）です。
+- **検証の程度**：文献のバンドヘッドと照合済みなのは N₂ SPS/FPS、N₂⁺ FNS、OH A–X、CN violet だけです。他の 18 系は ν₀₀ の検算のみで、平衡定数から計算しているため、高い v や J では 0.1 nm 程度以上ずれることがあります。各系の注意点（摂動・前期解離・入れていない項）は `[system].notes` を見てください。
+- CO⁺ は NIST のページに定数表がなかったため含めていません。H₂ はリュードベリ状態が強く結合していて有効ハミルトニアンの精度が出ないため含めていません。
+
+![built-in systems](docs/systems_overview.png)
+
 ## 文献
 
 使った文献・リンクの一覧と確認状況は [references/README.md](references/README.md) にあります。

@@ -1,0 +1,78 @@
+# CN violet system  B2Sigma+ -> X2Sigma+  (emission)
+#
+# Source: Huber & Herzberg (1979), via NIST Chemistry WebBook (cyano radical).
+#   X2Sigma+: Te, we, wexe, weye, Be, alpha_e, gamma_e, De, beta_e;
+#             spin-rotation gamma_0 = +0.00725 (microwave).
+#   B2Sigma+: Te, we, wexe, Be, alpha_e, De (bracketed in H&H);
+#             gamma_0 = +0.01565 (Cook & Levy 1973).
+#   The equilibrium constants reproduce nu_00 = 25797.84 cm-1 to 0.04 cm-1.
+# H&H note that the B-state DeltaG and B_v curves are strongly non-linear and
+# that B v=0 is perturbed by A2Pi at N = 4, 7, 11, 15 (not modelled), so only
+# low v are used.
+
+[system]
+key = "CN_violet"
+name = "CN violet system B2Sigma+ - X2Sigma+"
+example = "examples/cn_violet.toml"
+validation = "P-branch heads within 0.04 nm of Pearse & Gaydon (decimals not checked in the original)"
+
+[molecule]
+name = "12C14N B2Sigma+ - X2Sigma+"
+masses_amu = [12.0, 14.0030740048]
+
+[states.X]
+label = "X2Sigma+"
+Lambda = 0
+S = 0.5
+reflection = "+"
+[states.X.equilibrium]
+Te     = 0.0
+we     = 2068.59
+wexe   = 13.087
+weye   = -0.009093
+Be     = 1.89974
+alphae = 0.017369
+gammae = -3.107e-5
+De     = 6.40e-6
+betae  = 1.2e-8
+gamma  = 0.00725
+
+[states.B]
+label = "B2Sigma+"
+Lambda = 0
+S = 0.5
+reflection = "+"
+[states.B.equilibrium]
+Te     = 25752.0
+we     = 2163.9
+wexe   = 20.2
+Be     = 1.973
+alphae = 0.023
+De     = 6.6e-6
+gamma  = 0.01565
+
+[simulation]
+method = "B"
+mode  = "emission"
+units = "energy"
+T_rot = 3000.0
+T_vib = 5000.0
+Jmax  = 80
+
+[[simulation.transitions]]
+upper = "B"
+lower = "X"
+v_upper = [0, 1, 2]
+v_lower = [0, 1, 2]
+potential = "rkr"
+
+[simulation.spectrum]
+axis    = "wavelength_air"
+range   = [355.0, 425.0]
+step    = 0.002
+profile = "gaussian"
+fwhm    = 0.05
+
+[duo]
+atoms = ["C-12", "N-14"]
+refine = false

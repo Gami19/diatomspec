@@ -80,15 +80,42 @@ def plot(x, y, axis, path, title=""):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Diatomic spectrum from spectroscopic constants")
-    ap.add_argument("input", help="TOML input file")
+    ap.add_argument("input", nargs="?", help="TOML input file (or use --system)")
+    ap.add_argument("--system", help="built-in band system, e.g. OH_AX (see --list-systems)")
+    ap.add_argument("--list-systems", action="store_true", help="list built-in band systems")
+    ap.add_argument("--T-rot", type=float, help="rotational temperature (K)")
+    ap.add_argument("--T-vib", type=float, help="vibrational temperature (K)")
+    ap.add_argument("--fwhm", type=float, help="instrument FWHM in axis units")
+    ap.add_argument("--range", type=float, nargs=2, metavar=("LO", "HI"), help="spectral range")
     ap.add_argument("--lines", help="write line list CSV")
     ap.add_argument("--spectrum", help="write synthetic spectrum CSV")
     ap.add_argument("--plot", help="write PNG plot")
     ap.add_argument("--method", choices=["A", "B"], help="override [simulation] method "
                     "(B: effective Hamiltonian, A: Duo)")
     a = ap.parse_args(argv)
-    with open(a.input, "rb") as fh:
-        cfg = tomllib.load(fh)
+    if a.list_systems:
+        from .systems import list_systems
+        for s in list_systems():
+            lo, hi = s["range"]
+            unit = "cm-1" if s["axis"] == "wavenumber" else "nm"
+            print(f"{s['key']:<24} {lo:g}-{hi:g} {unit:<5} {s['name']}")
+        return
+    if a.system:
+        from .systems import configure
+        cfg = configure(a.system, T_rot=a.T_rot, T_vib=a.T_vib, fwhm=a.fwhm, range=a.range)
+    elif a.input:
+        with open(a.input, "rb") as fh:
+            cfg = tomllib.load(fh)
+        sim = cfg["simulation"]
+        for k, v in (("T_rot", a.T_rot), ("T_vib", a.T_vib)):
+            if v is not None:
+                sim[k] = v
+        if a.fwhm is not None:
+            sim["spectrum"]["fwhm"] = a.fwhm
+        if a.range is not None:
+            sim["spectrum"]["range"] = list(a.range)
+    else:
+        ap.error("give an input file, --system KEY or --list-systems")
     mol, rows, (x, y, axis) = run(cfg, a.method)
     print(f"{len(rows)} lines computed for {mol.name}")
     if a.lines:

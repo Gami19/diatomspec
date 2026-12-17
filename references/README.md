@@ -19,6 +19,27 @@ diatomspec の実装、入力例の定数、検証に使った文献とリンク
 | `NIST_WebBook_OH_constants.html` | 同、OH | https://webbook.nist.gov/cgi/cbook.cgi?ID=C3352576&Mask=1000 |
 | `NIST_WebBook_CN_constants.html` | 同、CN | https://webbook.nist.gov/cgi/cbook.cgi?ID=C2074875&Units=SI&Mask=1000 |
 
+## 0. 発光系ライブラリ（diatomspec/data/systems）
+
+NIST Chemistry WebBook の「Constants of diatomic molecules」（Huber & Herzberg 1979）を [tools/nist_diatomic.py](../tools/nist_diatomic.py) で取得し、[tools/build_systems.py](../tools/build_systems.py) で入力ファイルにしています。取得したページは `references/files/NIST_WebBook_<分子>_constants.html`、解析結果は `references/files/nist_json/<分子>.json` に保存しています（どちらも Git には含めない）。各系の NIST の URL は TOML の `[system].nist_url` にあります。
+
+| 分子 | NIST ID |
+|---|---|
+| N₂ | C7727379 |
+| N₂⁺ | C13966046 |
+| O₂ | C7782447 |
+| O₂⁺ | C12185078 |
+| OH | C3352576 |
+| CN | C2074875 |
+| CH | NIST の名前検索 "methylidyne" |
+| C₂ | 同 "dicarbon" |
+| CO | 同 "carbon monoxide" |
+| NO | 同 "nitric oxide" |
+| NH | 同 "imidogen" |
+| AlO | 同 "aluminum monoxide" |
+
+各系で使った脚注（A、λ、γ、q などの出典）は TOML の `[system].notes` に書いてあります。
+
 ## 1. 入力例の分光定数
 
 | 文献 | 使った箇所 |

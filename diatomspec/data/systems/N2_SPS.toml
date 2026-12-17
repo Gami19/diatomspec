@@ -1,0 +1,277 @@
+# N2 second positive system  C3Pi_u -> B3Pi_g  (emission)
+#
+# Sources
+#   B3Pi_g, v = 0-9 : per-level constants of Western et al., JQSRT 219 (2018),
+#                     Table 2 "This work" (PGOPHER Hamiltonian; arXiv:1905.02528).
+#                     Their origins are relative to A3Sigma_u+ (v=0); here they are
+#                     shifted so that B(v=0) sits at Te + G(0) of Huber & Herzberg.
+#   B3Pi_g, equilibrium: Huber & Herzberg (1979), via NIST Chemistry WebBook; used
+#                     for v >= 10 only. The RKR potential (FCFs, method A) is built
+#                     from polynomial fits to the per-level T and B above.
+#   C3Pi_u          : Huber & Herzberg (1979), via NIST Chemistry WebBook:
+#                     Te, we, wexe, weye (+2.08833), weze (-0.5350), Be, alpha_e and
+#                     the higher alpha terms (-0.00228, +0.000733, -0.00015 in (v+1/2)^2..4),
+#                     A = 39.2 (Budo 1935). The resulting nu_00 = 29671.08 cm-1
+#                     (H&H: 29671.0).
+#                     De is NOT tabulated there; the Kratzer estimate 4Be^3/we^2 is used.
+#                     lambda, gamma, o, p, q of C3Pi_u (Roux, Michaud & Vervloet,
+#                     J. Mol. Spectrosc. 158, 270 (1993)) were not available to us and
+#                     are set to 0 -- fill them in under [states.C.levels.v] when you
+#                     have that paper.
+
+[system]
+key = "N2_SPS"
+name = "N2 second positive system C3Pi_u - B3Pi_g"
+example = "examples/n2_sps.toml"
+validation = "Lofthus & Krupenie (1977) Table 29 band heads, within 0.07 nm"
+
+[molecule]
+name = "14N2 C3Pi_u - B3Pi_g"
+masses_amu = [14.0030740048, 14.0030740048]
+homonuclear = true
+nuclear_spin = 1.0          # 14N: I = 1 (bosons -> s:a = 6:3)
+
+[states.B]
+label = "B3Pi_g"
+Lambda = 1
+S = 1
+gu = "g"
+[states.B.equilibrium]     # Huber & Herzberg
+Te     = 59619.35
+we     = 1733.39
+wexe   = 14.122
+weye   = -0.0569
+Be     = 1.63745
+alphae = 0.01791
+gammae = 7.7e-5
+De     = 5.9e-6           # [D0]
+A      = 42.24            # used only for v >= 10
+
+[states.B.levels.0]
+T = 60482.5073875   # origin 9550.0078976
+B = 1.628768629
+D = 5.861665e-6
+H = 1.13e-12
+A = 42.2388809
+A_D = -4.21312e-4
+lambda = -0.202318
+lambda_D = -6.73e-7
+gamma = -3.6224e-3
+gamma_D = -3.653e-8
+o = 1.152434
+p = 4.3438e-3
+q = 8.4703e-5
+q_D = 1.552e-9
+
+[states.B.levels.1]
+T = 62187.7015009   # origin 11255.202011
+B = 1.610550103
+D = 5.895879e-6
+H = 0e-12
+A = 42.1935541
+A_D = -4.38467e-4
+lambda = -0.203904
+lambda_D = -4.4e-7
+gamma = -3.85913e-3
+gamma_D = -3.46e-8
+o = 1.150064
+p = 4.3148e-3
+q = 8.268e-5
+q_D = 1.14e-9
+
+[states.B.levels.2]
+T = 63864.0334949   # origin 12931.534005
+B = 1.592221358
+D = 5.933394e-6
+H = 0e-12
+A = 42.143467
+A_D = -4.25834e-4
+lambda = -0.205684
+lambda_D = -7.9e-7
+gamma = -3.7324e-3
+gamma_D = -4.29e-8
+o = 1.147688
+p = 4.2982e-3
+q = 7.975e-5
+q_D = 2.21e-9
+
+[states.B.levels.3]
+T = 65511.4444159   # origin 14578.944926
+B = 1.573778783
+D = 5.973763e-6
+H = 0e-12
+A = 42.088527
+A_D = -4.0164e-4
+lambda = -0.207413
+lambda_D = -14.3e-7
+gamma = -3.464e-3
+gamma_D = -3.35e-8
+o = 1.145243
+p = 4.2829e-3
+q = 7.758e-5
+q_D = 2.18e-9
+
+[states.B.levels.4]
+T = 67129.8709949   # origin 16197.371505
+B = 1.555217538
+D = 6.01533e-6
+H = 0e-12
+A = 42.02907
+A_D = -4.0594e-4
+lambda = -0.2094
+lambda_D = 0e-7
+gamma = -3.54e-3
+gamma_D = -2.6e-8
+o = 1.142761
+p = 4.2597e-3
+q = 7.694e-5
+q_D = 0e-9
+
+[states.B.levels.5]
+T = 68719.2441639   # origin 17786.744674
+B = 1.536532747
+D = 6.05969e-6
+H = 0e-12
+A = 41.965039
+A_D = -4.9589e-4
+lambda = -0.21071
+lambda_D = 0e-7
+gamma = -4.7047e-3
+gamma_D = 0e-8
+o = 1.140403
+p = 4.203e-3
+q = 7.402e-5
+q_D = 0e-9
+
+[states.B.levels.6]
+T = 70279.4932049   # origin 19346.993715
+B = 1.517719992
+D = 6.1081e-6
+H = 0e-12
+A = 41.892098
+A_D = -3.7114e-4
+lambda = -0.21313
+lambda_D = 0e-7
+gamma = -3.1417e-3
+gamma_D = 0e-8
+o = 1.13775
+p = 4.211e-3
+q = 7.01e-5
+q_D = 0e-9
+
+[states.B.levels.7]
+T = 71810.5255699   # origin 20878.02608
+B = 1.49876772
+D = 6.1574e-6
+H = 0e-12
+A = 41.81553
+A_D = -4.21312e-4
+lambda = -0.21568
+lambda_D = 0e-7
+gamma = -3.765e-3
+gamma_D = 0e-8
+o = 1.13466
+p = 4.127e-3
+q = 7.05e-5
+q_D = 0e-9
+
+[states.B.levels.8]
+T = 73312.2449099   # origin 22379.74542
+B = 1.47966848
+D = 6.1961e-6
+H = 0e-12
+A = 41.72842
+A_D = -4.21312e-4
+lambda = -0.21703
+lambda_D = 0e-7
+gamma = -3.9e-3
+gamma_D = 0e-8
+o = 1.13315
+p = 4.225e-3
+q = 7.97e-5
+q_D = 0e-9
+
+[states.B.levels.9]
+T = 74784.5286199   # origin 23852.02913
+B = 1.4604439
+D = 6.2909e-6
+H = 0e-12
+A = 41.62742
+A_D = -4.21312e-4
+lambda = -0.2289
+lambda_D = 0e-7
+gamma = -4.26e-3
+gamma_D = 0e-8
+o = 1.12922
+p = 4.103e-3
+q = 8.5e-5
+q_D = 0e-9
+
+[states.C]
+label = "C3Pi_u"
+Lambda = 1
+S = 1
+gu = "u"
+[states.C.equilibrium]     # Huber & Herzberg
+Te     = 89136.88
+we     = 2047.178
+wexe   = 28.4450
+weye   = 2.08833
+weze   = -0.5350
+Be     = 1.82473
+alphae = 0.01868
+gammae = -0.00228          # B_v = Be - alphae x + gammae x^2 + ... (x = v+1/2)
+De     = 5.80e-6           # Kratzer estimate (not from H&H)
+A      = 39.2              # Budo (1935)
+# Higher alpha terms of H&H (+0.000733 x^3 - 0.00015 x^4) are added per level below.
+[states.C.levels.0]
+B = 1.814902
+
+[states.C.levels.1]
+B = 1.793295
+
+[states.C.levels.2]
+B = 1.769374
+
+[states.C.levels.3]
+B = 1.740338
+
+[states.C.levels.4]
+B = 1.699785
+
+[simulation]
+method = "B"         # "B": effective Hamiltonian | "A": Duo
+mode  = "emission"   # "emission" | "absorption"
+units = "energy"     # emission: "energy" (nu^4) | "photons" (nu^3)
+T_rot = 350.0        # K
+T_vib = 3000.0       # K  (or give vib_population = {0 = 1.0, 1 = 0.4, ...})
+Jmax  = 60
+
+[[simulation.transitions]]
+upper = "C"
+lower = "B"
+v_upper = [0, 1, 2, 3]
+v_lower = [0, 1, 2, 3, 4, 5, 6]
+potential = "rkr"      # "rkr" | "morse"
+# tdm_poly = [1.0, -0.5]  # optional mu(r) = sum c_k (r - r_ref)^k (relative)
+# band_strength = { "0-0" = 0.45 }  # optional: override R^2 for given bands
+
+[simulation.spectrum]
+axis    = "wavelength_air"   # "wavelength_air" | "wavelength_vac" | "wavenumber"
+range   = [290.0, 410.0]
+step    = 0.002
+profile = "gaussian"         # "gaussian" | "lorentzian" | "voigt"
+fwhm    = 0.10               # in axis units
+
+# Method A (Duo): python -m diatomspec FILE --method A
+# The Duo executable is taken from `executable` below, $DUO_EXE, or PATH.
+[duo]
+atoms = ["N-14", "N-14"]
+# executable = "path/to/duo.exe"
+# npoints = 501           # Duo integration grid
+# coupling_degree = 2     # max degree of the fitted coupling curves in r
+refine = false            # true: fit PEC/bob-rot corrections so that Duo reproduces
+                          #       the method-B levels of all requested v and J
+# pec_degree = 3          # degree of the localised additive PEC correction
+# bob_degree = 1          # degree of the bob-rot (rotational g-factor) curve
+# j_step = 5              # J sampling of the levels used in the refinement

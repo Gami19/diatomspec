@@ -16,3 +16,6 @@ diatomspec = "diatomspec.cli:main"
 
 [tool.setuptools]
 packages = ["diatomspec"]
+
+[tool.setuptools.package-data]
+diatomspec = ["data/systems/*.toml"]
