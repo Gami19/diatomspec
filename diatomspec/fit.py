@@ -31,6 +31,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.optimize import least_squares, lsq_linear
 
+from .saturation import detect_saturation
 from .spectrum import C2, air_to_vac, vac_to_air
 
 T_BOUNDS = (30.0, 30000.0)
@@ -267,7 +268,8 @@ def _correlation_factor(r):
 def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz: float = 0.0,
                  range=None, exclude=(), axis: str = "wavelength_air", baseline: int = 0,
                  fit_fwhm: bool = True, fit_lorentz: bool = False, fit_shift: bool = True,
-                 max_shift: float | None = None, share_T_rot: bool = False) -> FitResult:
+                 max_shift: float | None = None, share_T_rot: bool = False,
+                 drop=None) -> FitResult:
     """Simultaneous fit of one or more emission systems.
 
     fwhm          starting value of the Gaussian instrument width (axis units); the fit
@@ -276,10 +278,13 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
     range         (lo, hi) of the points to use;  exclude: list of (lo, hi) to leave out
     baseline      degree of the baseline polynomial (-1: none)
     max_shift     largest wavelength correction (default 3 x fwhm)
+    drop          mask of points not to use, in the order of x (e.g. saturated pixels:
+                  saturation.detect_saturation(x, y).mask)
     """
     x, y = np.asarray(x, float), np.asarray(y, float)
     o = np.argsort(x, kind="stable")
     x, y = x[o], y[o]
+    drop = np.zeros(len(x), bool) if drop is None else np.asarray(drop, bool)[o]
     if not components:
         raise ValueError("発光系が選ばれていません")
     if not fwhm > 0:
@@ -289,6 +294,8 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
     used = inside.copy()
     for a, b in exclude:
         used &= ~((x >= min(a, b)) & (x <= max(a, b)))
+    n_drop = int(np.count_nonzero(used & drop))
+    used &= ~drop
     fit_lorentz = fit_lorentz and fwhm_lorentz > 0
     max_shift = 3 * fwhm if max_shift is None else max_shift
     nb = baseline + 1
@@ -296,6 +303,8 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
     if len(xu) < 10:
         raise ValueError("フィットに使える点が少なすぎます（範囲と実測データを確かめてください）")
     notes: list[str] = []
+    if n_drop:
+        notes.append(f"飽和の疑いがある {n_drop} 点を使っていません")
 
     margin = 20 * fwhm + max_shift + 20 * fwhm_lorentz
     grid = _Grid(xu[0] - margin, xu[-1] + margin, max(fwhm / 24, (hi - lo + 2 * margin) / 2 ** 20))
@@ -606,8 +615,14 @@ def main(argv=None):
     ap.add_argument("--share-T-rot", action="store_true", help="one T_rot for all systems")
     ap.add_argument("--fix-fwhm", action="store_true")
     ap.add_argument("--Jmax", type=float)
+    ap.add_argument("--saturation", default="auto",
+                    help='"auto" (default), "off", or the saturation level in counts')
     ap.add_argument("--out", help="folder for the fitted curves (CSV) and summary.csv")
     a = ap.parse_args(argv)
+    try:
+        sat_level = None if a.saturation in ("auto", "off") else float(a.saturation)
+    except ValueError:
+        ap.error('--saturation: "auto", "off" or a number')
     if hasattr(sys.stdout, "reconfigure"):      # characters missing from the console code page
         sys.stdout.reconfigure(errors="replace")
     from .systems import configure
@@ -618,10 +633,14 @@ def main(argv=None):
     for f in files:
         print(f"== {f}")
         try:
-            r = fit_spectrum(*read_spectrum(f), comps, fwhm=a.fwhm, fwhm_lorentz=a.lorentz,
+            xf, yf = read_spectrum(f)
+            sat = None if a.saturation == "off" else detect_saturation(xf, yf, sat_level)
+            if sat:
+                print(sat.describe("cm-1" if a.axis == "wavenumber" else "nm"))
+            r = fit_spectrum(xf, yf, comps, fwhm=a.fwhm, fwhm_lorentz=a.lorentz,
                              range=a.range, exclude=a.exclude, axis=a.axis, baseline=a.baseline,
                              fit_fwhm=not a.fix_fwhm, fit_lorentz=a.lorentz > 0,
-                             share_T_rot=a.share_T_rot)
+                             share_T_rot=a.share_T_rot, drop=sat.mask if sat else None)
         except (OSError, ValueError) as exc:
             print(f"failed: {exc}")
             failed += 1

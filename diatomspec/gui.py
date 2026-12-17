@@ -10,6 +10,7 @@ import argparse
 import copy
 import csv
 import json
+import os
 import pathlib
 import re
 import sys
@@ -27,9 +28,10 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("The GUI needs PySide6 and pyqtgraph:  pip install \"diatomspec[gui]\""
                      f"\n({exc})")
 
-from . import systems
+from . import __version__, systems
 from .cli import compute_rows
 from . import calibrate
+from .saturation import detect_saturation
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
                   read_spectrum)
 from .spectrum import add_intensities, convolve_lines, write_lines, write_spectrum
@@ -44,12 +46,12 @@ MAX_STICKS = 3000
 THEMES = {
     "dark": dict(window="#2b2c30", faint="#85888f",
                  back="#1e1f22", fore="#d0d3d8", sim="#6cb2ff", meas="#ff8a7a",
-                 stick="#777c85",
+                 stick="#777c85", preview="#c9a7ff",
                  resid="#b8bcc4", zero="#55585f", deconv="#e8e8e8", base="#1f2023", alt="#292b2f",
                  parts=["#ffd166", "#7bd88f", "#c792ea", "#ff9f43", "#4dd0e1"]),
     "light": dict(window="#efefef", faint="#8c8c8c",
                  back="#ffffff", fore="#333333", sim="#1f5fbf", meas="#d1495b",
-                 stick="#8a8f98",
+                 stick="#8a8f98", preview="#7b3fbf",
                   resid="#555555", zero="#bbbbbb", deconv="#222222", base="#ffffff", alt="#f3f4f6",
                   parts=["#b8860b", "#2e8b57", "#8e44ad", "#d35400", "#00838f"])}
 
@@ -97,6 +99,39 @@ def scale_to(measured, model):
     A = np.column_stack([model, np.ones_like(model)])
     (a, b), *_ = np.linalg.lstsq(A, measured, rcond=None)
     return (a, b) if a > 0 else (0.0, float(np.mean(measured)))
+
+
+SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv")
+
+
+def list_folder(folder, words=()):
+    """(subfolders, spectrum files) of a folder; files whose name contains every word."""
+    dirs, files = [], []
+    for q in pathlib.Path(folder).iterdir():
+        try:
+            if q.is_dir():
+                if not q.name.startswith("."):
+                    dirs.append(q)
+            elif q.suffix.lower() in SPECTRUM_SUFFIXES and all(
+                    w.lower() in q.name.lower() for w in words):
+                files.append(q)
+        except OSError:                     # unreadable entry: leave it out
+            continue
+    return sorted(dirs, key=lambda q: q.name.lower()), files
+
+
+class SortItem(QtWidgets.QTableWidgetItem):
+    """Table item sorted by a key; folders stay above files in either order."""
+    def __init__(self, text, key, folder=False):
+        super().__init__(text)
+        self.key, self.folder = key, folder
+
+    def __lt__(self, other):
+        if self.folder != other.folder:
+            ascending = self.tableWidget().horizontalHeader().sortIndicatorOrder() \
+                == QtCore.Qt.SortOrder.AscendingOrder
+            return self.folder == ascending
+        return self.key < other.key
 
 
 # ---------------------------------------------------------------- worker
@@ -327,7 +362,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg = self.file_cfg = self.lines = self.worker = self.measured = None
         self.fit_worker = self.fit_result = self.sharp = self.cal_worker = None
         self.cal = calibrate.Calibration()
-        self.lamp, self.table_kind = None, ""
+        self.lamp, self.table_kind, self.lamp_path = None, "", None
+        self.preview = self.folder = self.saturation = None
+        self.sat_regions = []
         self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
         self.again = False
@@ -418,12 +455,27 @@ class MainWindow(QtWidgets.QMainWindow):
         self.shift = number(3, -100, 100, 0.005)
         self.meas_info = W.QLabel("読み込んでいません")
         self.meas_info.setWordWrap(True)
+        self.sat_mode = combo([("auto", "自動で検出"), ("level", "レベルを指定"),
+                               ("off", "検出しない")])
+        self.sat_mode.setToolTip("飽和した（または飽和しかけた）点は，フィットと校正に使いません．"
+                                 "グラフでは赤い帯で示します．")
+        self.sat_level = number(0, 1, 1e9, 1000)
+        self.sat_level.setValue(65535)
+        self.sat_level.setSuffix(" カウント")
+        self.sat_level.setEnabled(False)
+        self.sat_info = W.QLabel()
+        self.sat_info.setWordWrap(True)
+        sh = W.QHBoxLayout()
+        sh.addWidget(self.sat_mode, 1)
+        sh.addWidget(self.sat_level, 1)
         g4 = W.QGroupBox("実測スペクトル")
         f = W.QFormLayout(g4)
         f.addRow(h)
         f.addRow("1列目の単位", self.meas_axis)
         f.addRow("位置の補正", self.shift)
+        f.addRow("飽和", sh)
         f.addRow(self.meas_info)
+        f.addRow(self.sat_info)
 
         self.part_box = W.QComboBox()
         for s in systems.list_systems():
@@ -595,6 +647,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(page((g1, g2, g3)), "計算")
         self.tabs.addTab(page((g4, g5, g6, g7, g8)), "実測とフィット")
         self.tabs.addTab(page((g9, g10, g11, g12)), "校正")
+        self.tabs.insertTab(0, self._build_files(), "ファイル")
+        self.tabs.setCurrentIndex(1)            # start on the calculation
         self.tabs.setMinimumWidth(360)
         dock = W.QDockWidget("設定")
         dock.setFeatures(W.QDockWidget.DockWidgetFeature.DockWidgetMovable)
@@ -614,6 +668,8 @@ class MainWindow(QtWidgets.QMainWindow):
             w.valueChanged.connect(self.on_range)
         self.shift.valueChanged.connect(self.schedule)
         self.meas_axis.currentIndexChanged.connect(self.schedule)
+        self.sat_mode.currentIndexChanged.connect(self.update_saturation)
+        self.sat_level.valueChanged.connect(self.update_saturation)
         self.meas_btn.clicked.connect(self.open_measured)
         self.meas_clear.clicked.connect(self.clear_measured)
         self.part_add.clicked.connect(self.add_part)
@@ -643,6 +699,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.legend = self.plot.addLegend(offset=(-10, 10))
         self.c_stick = self.plot.plot(connect="pairs")
         self.c_meas = self.plot.plot()
+        self.c_prev = self.plot.plot()
         self.c_sharp = self.plot.plot()
         self.c_sim = self.plot.plot(name="計算")
         for c in (self.c_sim, self.c_meas, self.c_sharp):     # painting dominates the redraw time
@@ -740,6 +797,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_meas.setPen(pg.mkPen(c["meas"], width=1))
         self.c_stick.setPen(pg.mkPen(c["stick"], width=1))
         self.c_sharp.setPen(pg.mkPen(c["deconv"], width=1))
+        self.c_prev.setPen(pg.mkPen(c["preview"], width=1, style=QtCore.Qt.PenStyle.DashLine))
         self.c_resid.setPen(pg.mkPen(c["resid"], width=1))
         self.zero.setPen(pg.mkPen(c["zero"]))
         for i, q in enumerate(self.part_curves):
@@ -764,6 +822,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.menuBar().addMenu("ファイル(&F)")
         self._action(m, "入力ファイル（TOML）を開く…", self.open_toml, "Ctrl+O")
         self._action(m, "実測スペクトルを読み込む…", self.open_measured, "Ctrl+M")
+        m.addSeparator()
+        self._action(m, "作業状態を開く…", self.open_session, "Ctrl+Shift+O")
+        self._action(m, "作業状態を保存…", self.save_session, "Ctrl+Shift+S")
         m.addSeparator()
         self._action(m, "スペクトルを CSV に保存…", self.save_spectrum, "Ctrl+S")
         self._action(m, "線リストを CSV に保存…", self.save_lines, "Ctrl+L")
@@ -971,6 +1032,8 @@ class MainWindow(QtWidgets.QMainWindow):
             for c in (self.c_sim, self.c_stick, self.c_meas, self.c_resid):
                 c.setData([], [])
             self.x = self.y = np.zeros(0)
+            self.draw_preview()
+            self.draw_saturation()
             return
         self.inten = self.lines.intensity(**self.intensity_args())
         pos = self.lines.pos[self.axis]
@@ -984,6 +1047,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.draw_measured()
         else:
             self.draw_fit()
+        self.draw_preview()
+        self.draw_saturation()
         self.table_timer.start()
 
     def draw_sticks(self, pos, lo, hi):
@@ -998,25 +1063,77 @@ class MainWindow(QtWidgets.QMainWindow):
         y[1::2] = self.inten[i] / top
         self.c_stick.setData(np.repeat(pos[i], 2), y)
 
-    def measured_in_air(self):
-        """Measured spectrum as read, positions as air wavelength (nm)."""
-        x, y = self.measured
-        ok = x > 0
+    def measured_in_air(self, data=None, index=False):
+        """Measured spectrum (or data) as read, positions as air wavelength (nm).
+        index: also return the indices of the points in the data as read."""
+        x, y = self.measured if data is None else data
+        ok = np.flatnonzero(x > 0)
         x = convert_axis(x[ok], self.meas_axis.currentData(), "wavelength_air")
         o = np.argsort(x)
-        return x[o], y[ok][o]
+        return (x[o], y[ok][o], ok[o]) if index else (x[o], y[ok][o])
 
     def active_calibration(self):
         return calibrate.Calibration(
             self.cal.fwhm, self.cal.wavelength if self.cal_x_on.isChecked() else None,
             self.cal.sensitivity if self.cal_s_on.isChecked() else None, self.cal.source)
 
-    def measured_on_axis(self):
-        """Measured spectrum on the current axis, calibrated, with the manual correction."""
-        x, y = self.active_calibration().apply(*self.measured_in_air())
+    def measured_on_axis(self, data=None, index=False):
+        """Measured spectrum (or data) on the current axis, calibrated, with the manual
+        correction. index: also return the indices of the points in the data as read."""
+        x, y, i = self.measured_in_air(data, index=True)
+        x, y = self.active_calibration().apply(x, y)
         x = convert_axis(x, "wavelength_air", self.axis) + self.shift.value()
         o = np.argsort(x)
-        return x[o], y[o]
+        return (x[o], y[o], i[o]) if index else (x[o], y[o])
+
+    # ------------------------------------------------------------ saturation
+    def update_saturation(self, *_):
+        """Detect saturated points in the raw measured counts."""
+        mode = self.sat_mode.currentData()
+        self.sat_level.setEnabled(mode == "level")
+        self.saturation = None
+        if self.measured is not None and mode != "off":
+            self.saturation = detect_saturation(
+                *self.measured, self.sat_level.value() if mode == "level" else None)
+        if self.measured is None:
+            self.sat_info.setText("")
+        elif self.saturation is None:
+            self.sat_info.setText("飽和は見つかりませんでした" if mode != "off" else "")
+        else:
+            unit = "cm⁻¹" if self.meas_axis.currentData() == "wavenumber" else "nm"
+            self.sat_info.setText(self.saturation.describe(unit)
+                                  + "．フィットと校正では除き，グラフに赤い帯で示します．")
+        if self.fit_result is not None:      # fitted with other points
+            self.fit_result = None
+            self.fit_notes.setText("飽和の設定が変わったので，フィットし直してください．")
+        self.schedule()
+
+    def saturated(self, index):
+        """Mask of saturated points, for the indices of points in the data as read."""
+        if self.saturation is None:
+            return np.zeros(len(index), bool)
+        return self.saturation.mask[index]
+
+    def draw_saturation(self):
+        for r in self.sat_regions:
+            self.plot.removeItem(r)
+        self.sat_regions = []
+        if self.measured is None or self.saturation is None:
+            return
+        x, _, i = self.measured_on_axis(index=True)
+        m = self.saturated(i)
+        if not m.any() or len(x) < 2:
+            return
+        dx = float(np.median(np.diff(x)))
+        edges = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
+        for a, b in zip(edges[::2], edges[1::2]):
+            r = pg.LinearRegionItem((x[a] - dx / 2, x[b - 1] + dx / 2), movable=False,
+                                    brush=pg.mkBrush(255, 70, 70, 60),
+                                    pen=pg.mkPen(None))
+            r.setZValue(-10)
+            r.setToolTip("飽和の疑い：フィットと校正に使いません")
+            self.plot.addItem(r, ignoreBounds=True)
+            self.sat_regions.append(r)
 
     def clear_parts(self):
         for c in self.part_curves:
@@ -1191,7 +1308,8 @@ class MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.error("入力の誤り", str(exc))
             return
-        x, y = self.measured_on_axis()
+        x, y, i = self.measured_on_axis(index=True)
+        options["drop"] = self.saturated(i)
         self.fit_worker = FitWorker(x, y, parts, self.line_cache, options, self)
         self.fit_worker.finished_ok.connect(self.on_fit)
         self.fit_worker.failed.connect(self.on_fit_failed)
@@ -1319,6 +1437,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.error("水銀灯のデータ", str(exc))
             return
         self.cal.source = pathlib.Path(path).name
+        self.lamp_path = str(pathlib.Path(path).resolve())
         self.lamp_pick.setEnabled(True)
         self.on_lamp_lines()
         self.show_lamp_table()
@@ -1361,7 +1480,8 @@ class MainWindow(QtWidgets.QMainWindow):
              for q in self.lamp.lines],
             checks=[q.good for q in self.lamp.lines], kind="lamp")
         tips = {"overlap": "近くの弱い線と重なるため，自動では使いません",
-                "saturated": "頂点が平らで，飽和しているようなので自動では使いません",
+                "saturated": "飽和の疑いがあるため（頂点が平ら，または複数の線が同じ高さで"
+                             "頭打ち），自動では使いません",
                 "misfit": "ガウス関数の中心がピークからずれたため，自動では使いません"}
         for i, q in enumerate(self.lamp.lines):
             if q.reason:
@@ -1441,7 +1561,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not parts:
             return None
         w = self.cal.fwhm or (self.fwhm.value() if self.axis != "wavenumber" else 0.1)
-        return (*self.measured_in_air(), parts, w)
+        x, y, i = self.measured_in_air(index=True)
+        keep = ~self.saturated(i)               # saturated points would bias the result
+        return x[keep], y[keep], parts, w
 
     def calibrate_axis(self, *_):
         degree = self.cal_deg.currentData()
@@ -1552,10 +1674,466 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save("補正したスペクトルを保存（空気中の波長 nm）", "corrected.csv", "CSV (*.csv)",
                    lambda p: write_spectrum(x, y, p, "wavelength_air"))
 
+    # ------------------------------------------------------------ file browser
+    def _build_files(self):
+        W = QtWidgets
+        self.dir_edit = W.QLineEdit()
+        self.dir_edit.setPlaceholderText("フォルダの場所（Enter で開く）")
+        self.dir_btn = W.QPushButton("フォルダを選ぶ…")
+        self.dir_up = W.QPushButton("上へ")
+        self.file_filter = W.QLineEdit()
+        self.file_filter.setPlaceholderText("絞り込み（例：14-4kV 5us）")
+        self.file_filter.setClearButtonEnabled(True)
+        t = self.file_table = W.QTableWidget(0, 3)
+        t.setHorizontalHeaderLabels(["名前", "更新日時", "KB"])
+        t.verticalHeader().hide()
+        t.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(W.QAbstractItemView.SelectionMode.SingleSelection)
+        t.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.ResizeMode.Stretch)
+        t.setColumnWidth(1, 112)
+        t.setColumnWidth(2, 52)
+        t.setSortingEnabled(True)
+        t.sortByColumn(0, QtCore.Qt.SortOrder.AscendingOrder)
+        t.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        t.setWordWrap(False)
+        t.setTextElideMode(QtCore.Qt.TextElideMode.ElideMiddle)
+        self.file_info = W.QLabel("フォルダを選んでください．")
+        self.file_info.setWordWrap(True)
+        help_ = W.QLabel("クリック（または ↑↓）でプレビュー，ダブルクリック（または Enter）で"
+                         "実測スペクトルとして読み込みます．右クリックで水銀灯のデータとしても"
+                         "読み込めます．1列目の単位と校正は「実測とフィット」「校正」タブの設定を使います．")
+        help_.setWordWrap(True)
+        self.preview_clear = W.QPushButton("プレビューを消す")
+        self.preview_clear.setEnabled(False)
+
+        panel = W.QWidget()
+        v = W.QVBoxLayout(panel)
+        h = W.QHBoxLayout()
+        h.addWidget(self.dir_btn, 1)
+        h.addWidget(self.dir_up)
+        v.addLayout(h)
+        v.addWidget(self.dir_edit)
+        v.addWidget(self.file_filter)
+        v.addWidget(t, 1)
+        v.addWidget(self.file_info)
+        v.addWidget(self.preview_clear)
+        v.addWidget(help_)
+
+        self.file_timer = self._timer(300, self.refresh_files)
+        self.dir_watch = QtCore.QFileSystemWatcher(self)
+        self.dir_watch.directoryChanged.connect(lambda *_: self.file_timer.start())
+        self.dir_btn.clicked.connect(self.choose_folder)
+        self.dir_up.clicked.connect(self.folder_up)
+        self.dir_edit.returnPressed.connect(lambda: self.set_folder(self.dir_edit.text()))
+        self.file_filter.textChanged.connect(lambda *_: self.file_timer.start())
+        t.currentCellChanged.connect(self.on_file_current)
+        t.cellActivated.connect(self.on_file_activated)
+        t.cellDoubleClicked.connect(self.on_file_activated)
+        t.customContextMenuRequested.connect(self.file_menu)
+        self.preview_clear.clicked.connect(self.clear_preview)
+        self.meas_path = None
+        saved = self.settings.value("browse_dir")
+        if saved and pathlib.Path(str(saved)).is_dir():
+            self.set_folder(str(saved), remember=False)
+        return panel
+
+    def choose_folder(self, *_):
+        p = QtWidgets.QFileDialog.getExistingDirectory(self, "スペクトルのフォルダ",
+                                                       str(self.folder or ""))
+        if p:
+            self.set_folder(p)
+
+    def folder_up(self, *_):
+        if self.folder is not None and self.folder.parent != self.folder:
+            self.set_folder(str(self.folder.parent))
+
+    def set_folder(self, path, remember=True):
+        d = pathlib.Path(str(path).strip().strip('"')).expanduser()
+        if not d.is_dir():
+            self.error("フォルダ", f"フォルダが見つかりません：{path}")
+            return False
+        self.folder = d.resolve()
+        self.dir_edit.setText(str(self.folder))
+        if self.dir_watch.directories():
+            self.dir_watch.removePaths(self.dir_watch.directories())
+        self.dir_watch.addPath(str(self.folder))
+        if remember:
+            self.settings.setValue("browse_dir", str(self.folder))
+        self.refresh_files()
+        return True
+
+    def refresh_files(self):
+        if self.folder is None:
+            return
+        t = self.file_table
+        words = self.file_filter.text().split()
+        try:
+            dirs, files = list_folder(self.folder, words)
+        except OSError as exc:
+            self.file_info.setText(f"フォルダを読めません：{exc}")
+            return
+        current = self.preview[0] if self.preview else None
+        style = self.style()
+        icon_dir = style.standardIcon(QtWidgets.QStyle.StandardPixmap.SP_DirIcon)
+        icon_file = style.standardIcon(QtWidgets.QStyle.StandardPixmap.SP_FileIcon)
+        with QtCore.QSignalBlocker(t):
+            t.setSortingEnabled(False)
+            t.setRowCount(len(dirs) + len(files))
+            for i, q in enumerate(dirs + files):
+                folder = i < len(dirs)
+                try:
+                    st = q.stat()
+                except OSError:
+                    st = None
+                name = SortItem(q.name, q.name.lower(), folder)
+                name.setIcon(icon_dir if folder else icon_file)
+                name.setData(QtCore.Qt.ItemDataRole.UserRole, str(q))
+                name.setToolTip(str(q))
+                mtime = st.st_mtime if st else 0.0
+                date = SortItem("" if folder or not st else time.strftime(
+                    "%Y-%m-%d %H:%M", time.localtime(mtime)), mtime, folder)
+                size = st.st_size if st and not folder else 0
+                kb = SortItem("" if folder else f"{size / 1024:,.0f}", size, folder)
+                kb.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignRight
+                                    | QtCore.Qt.AlignmentFlag.AlignVCenter)
+                for j, item in enumerate((name, date, kb)):
+                    t.setItem(i, j, item)
+            t.setSortingEnabled(True)
+            for i in range(t.rowCount()):
+                if t.item(i, 0).data(QtCore.Qt.ItemDataRole.UserRole) == current:
+                    t.setCurrentCell(i, 0)
+        self.mark_loaded()
+        n = len(files)
+        self.file_info.setText(f"{n} 個のファイル" + (f"（絞り込み：{' '.join(words)}）" if words else "")
+                               if n or dirs else "スペクトルのファイル（.csv .txt .dat .asc .tsv）がありません")
+
+    def mark_loaded(self):
+        """Bold: the file loaded as the measured spectrum."""
+        t = getattr(self, "file_table", None)
+        if t is None:
+            return
+        with QtCore.QSignalBlocker(t):
+            for i in range(t.rowCount()):
+                item = t.item(i, 0)
+                f = item.font()
+                f.setBold(self.meas_path is not None and str(pathlib.Path(
+                    item.data(QtCore.Qt.ItemDataRole.UserRole)).resolve()) == self.meas_path)
+                item.setFont(f)
+
+    def _file_at(self, row):
+        """(path, is folder) of a table row, or None."""
+        item = self.file_table.item(row, 0) if row >= 0 else None
+        if item is None:
+            return None
+        return pathlib.Path(item.data(QtCore.Qt.ItemDataRole.UserRole)), item.folder
+
+    def on_file_current(self, row, *_):
+        q = self._file_at(row)
+        if q and not q[1]:
+            self.preview_file(q[0])
+
+    def on_file_activated(self, row, *_):
+        q = self._file_at(row)
+        if q is None:
+            return
+        if q[1]:
+            self.set_folder(str(q[0]))
+        else:
+            self.load_measured(str(q[0]))
+            if self.measured is not None:
+                self.statusBar().showMessage(f"実測スペクトルとして読み込みました：{q[0].name}")
+
+    def file_menu(self, pos):
+        q = self._file_at(self.file_table.rowAt(pos.y()))
+        if q is None:
+            return
+        menu = QtWidgets.QMenu(self)
+        if q[1]:
+            menu.addAction("開く", lambda: self.set_folder(str(q[0])))
+        else:
+            menu.addAction("実測スペクトルとして読み込む", lambda: self.on_file_activated(
+                self.file_table.rowAt(pos.y())))
+            menu.addAction("水銀灯のデータとして読み込む", lambda: self.load_lamp(str(q[0])))
+        menu.addSeparator()
+        menu.addAction("エクスプローラーで表示", lambda: QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(q[0] if q[1] else q[0].parent))))
+        menu.exec(self.file_table.viewport().mapToGlobal(pos))
+
+    def preview_file(self, path):
+        path = pathlib.Path(path)
+        try:
+            self.preview = (str(path), read_spectrum(path))
+        except (OSError, ValueError) as exc:
+            self.preview = None
+            self.draw_preview()
+            self.file_info.setText(f"{path.name}：読めません（{exc}）")
+            return
+        self.preview_clear.setEnabled(True)
+        self.draw_preview()
+
+    def clear_preview(self, *_):
+        self.preview = None
+        self.preview_clear.setEnabled(False)
+        self.draw_preview()
+        self.file_table.clearSelection()
+
+    def draw_preview(self):
+        """The previewed file: dashed, scaled to 0..1 within the plotted range."""
+        self.legend.removeItem(self.c_prev)
+        self.c_prev.setData([], [])
+        if self.preview is None:
+            return
+        path, data = self.preview
+        name = pathlib.Path(path).name
+        try:
+            x, y = self.measured_on_axis(data)
+        except ValueError as exc:
+            self.file_info.setText(f"{name}：{exc}")
+            return
+        if len(x) == 0:
+            self.file_info.setText(f"{name}：正の横軸の値がありません（1列目の単位を確かめてください）")
+            return
+        unit = AXIS_LABEL[self.axis].split("(")[-1].rstrip(")")
+        text = f"{name}：{len(x):,} 点，{x.min():.2f}～{x.max():.2f} {unit}"
+        m = (x >= self.x[0]) & (x <= self.x[-1]) if len(self.x) else np.ones(len(x), bool)
+        if m.sum() < 3:
+            self.file_info.setText(text + "（表示している範囲の外です）")
+            return
+        x, y = x[m], y[m]
+        base = float(np.percentile(y, 2))
+        top = float(y.max()) - base or 1.0
+        self.c_prev.setData(x, (y - base) / top)
+        self.legend.addItem(self.c_prev, "プレビュー")
+        self.file_info.setText(text)
+
+    # ------------------------------------------------------------ work state (session)
+    def session_state(self, base) -> dict:
+        """Everything needed to continue the work; paths absolute and relative to base."""
+        def ref(path):
+            if not path:
+                return None
+            path = str(pathlib.Path(path).resolve())
+            try:
+                rel = os.path.relpath(path, base)
+            except ValueError:                  # another drive
+                rel = None
+            return dict(path=path, relative=rel)
+        key = self.system.currentData()
+        lamp = None
+        if self.lamp is not None and getattr(self, "lamp_path", None):
+            lamp = dict(file=ref(self.lamp_path), use=self.lamp.used)
+        return {
+            "diatomspec_session": 1, "version": __version__,
+            "calc": dict(system=key or None, cfg=None if key else self.file_cfg,
+                         label=self.system.currentText(), v_upper=self.vu.text(),
+                         v_lower=self.vl.text(), Jmax=self.jmax.value(),
+                         T_rot=self.trot.value(), T_vib=self.tvib.value(),
+                         use_population=self.use_pop.isChecked(), axis=self.axis,
+                         range=[self.lo.value(), self.hi.value()],
+                         profile=self.profile.currentData(), fwhm=self.fwhm.value(),
+                         fwhm_lorentz=self.fwhm_l.value()),
+            "measured": dict(file=ref(self.meas_path), unit=self.meas_axis.currentData(),
+                             shift=self.shift.value(), saturation=self.sat_mode.currentData(),
+                             saturation_level=self.sat_level.value()),
+            "fit": dict(parts=[dict(p, label=self.part_list.item(i).text())
+                               for i, p in enumerate(self.parts)],
+                        vib=self.fit_vib.currentData(), share_T_rot=self.fit_share.isChecked(),
+                        fit_fwhm=self.fit_fwhm.isChecked(), fit_shift=self.fit_shift.isChecked(),
+                        baseline=self.fit_base.currentData(), exclude=self.fit_excl.text(),
+                        fitted=self.fit_result is not None),
+            "calibration": dict(data=self.cal.to_dict(), use_axis=self.cal_x_on.isChecked(),
+                                use_sensitivity=self.cal_s_on.isChecked(),
+                                axis_from=self.cal_from.currentData(),
+                                axis_degree=self.cal_deg.currentData(),
+                                sensitivity_degree=self.cal_sdeg.currentData(),
+                                exclude_bands=self.cal_excl.text(), lamp=lamp),
+            "files": dict(folder=ref(self.folder), filter=self.file_filter.text()),
+        }
+
+    def save_session(self, *_):
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "作業状態を保存", str((self.folder or pathlib.Path.cwd()) / "diatomspec_session.json"),
+            "diatomspec の作業状態 (*.json)")
+        if p:
+            self.write_session(p)
+
+    def write_session(self, path):
+        path = pathlib.Path(path)
+        d = self.session_state(path.resolve().parent)
+        try:
+            path.write_text(json.dumps(d, ensure_ascii=False, indent=1,
+                                       default=lambda o: o.tolist() if hasattr(o, "tolist")
+                                       else str(o)), encoding="utf-8")
+        except OSError as exc:
+            self.error("作業状態を保存", str(exc))
+            return False
+        self.statusBar().showMessage(f"作業状態を保存しました：{path}")
+        return True
+
+    def open_session(self, *_):
+        p, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "作業状態を開く", str(self.folder or ""), "diatomspec の作業状態 (*.json)")
+        if p:
+            self.read_session(p)
+
+    def read_session(self, path) -> bool:
+        path = pathlib.Path(path)
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(d, dict) or "diatomspec_session" not in d:
+                raise ValueError("diatomspec の作業状態のファイルではありません")
+        except (OSError, ValueError) as exc:
+            self.error("作業状態を開く", str(exc))
+            return False
+        base, missing = path.resolve().parent, []
+
+        def find(r, what):
+            """Existing file or folder of a stored reference (relative path first)."""
+            if not r:
+                return None
+            for q in ([base / r["relative"]] if r.get("relative") else []) + [pathlib.Path(r["path"])]:
+                if q.exists():
+                    return q
+            missing.append(f"{what}：{r['path']}")
+            return None
+        try:
+            self._apply_session(d, find)
+        except (KeyError, TypeError, ValueError) as exc:
+            self.error("作業状態を開く", f"一部を復元できませんでした：{type(exc).__name__}: {exc}")
+            return False
+        if missing:
+            self.error("作業状態を開く", "見つからないファイルがあり，その部分は復元していません．\n"
+                       + "\n".join(missing))
+        self.statusBar().showMessage(f"作業状態を開きました：{path}")
+        return True
+
+    def _apply_session(self, d, find):
+        c = d.get("calc", {})
+        # ---- calculation
+        if c.get("system") and self.system.findData(c["system"]) >= 0:
+            self.system.setCurrentIndex(self.system.findData(c["system"]))
+            self.set_config(systems.load_system(c["system"]))
+        elif c.get("cfg"):
+            self.file_cfg = c["cfg"]
+            if self.system.itemData(0):
+                self.system.insertItem(0, c.get("label", "入力ファイル"), "")
+            self.system.setItemText(0, c.get("label", "入力ファイル"))
+            self.system.setCurrentIndex(0)
+            self.set_config(self.file_cfg)
+        widgets = (self.axis_box, self.profile, self.use_pop, self.lo, self.hi, self.vu,
+                   self.vl, self.jmax, self.trot, self.tvib, self.fwhm, self.fwhm_l)
+        blockers = [QtCore.QSignalBlocker(w) for w in widgets]
+        self.vu.setText(c.get("v_upper", self.vu.text()))
+        self.vl.setText(c.get("v_lower", self.vl.text()))
+        self.jmax.setValue(int(c.get("Jmax", self.jmax.value())))
+        self.trot.set(c.get("T_rot", self.trot.value()))
+        self.tvib.set(c.get("T_vib", self.tvib.value()))
+        self.use_pop.setChecked(bool(c.get("use_population", self.use_pop.isChecked())))
+        if self.axis_box.findData(c.get("axis")) >= 0:
+            self.axis = c["axis"]
+            self.axis_box.setCurrentIndex(self.axis_box.findData(self.axis))
+        if self.profile.findData(c.get("profile")) >= 0:
+            self.profile.setCurrentIndex(self.profile.findData(c["profile"]))
+        if c.get("range"):
+            self.lo.setValue(c["range"][0])
+            self.hi.setValue(c["range"][1])
+            self.auto_range = False
+        self.fwhm.set(c.get("fwhm", self.fwhm.value()))
+        self.fwhm_l.set(c.get("fwhm_lorentz", self.fwhm_l.value()))
+        for b in blockers:
+            b.unblock()
+        self.on_profile()
+        self.on_population()
+        self.compute()
+        # ---- measured spectrum
+        m = d.get("measured", {})
+        with QtCore.QSignalBlocker(self.sat_mode), QtCore.QSignalBlocker(self.sat_level):
+            if self.meas_axis.findData(m.get("unit")) >= 0:
+                self.meas_axis.setCurrentIndex(self.meas_axis.findData(m["unit"]))
+            self.shift.setValue(float(m.get("shift", 0.0)))
+            if self.sat_mode.findData(m.get("saturation")) >= 0:
+                self.sat_mode.setCurrentIndex(self.sat_mode.findData(m["saturation"]))
+            self.sat_level.setValue(float(m.get("saturation_level", self.sat_level.value())))
+        f = find(m.get("file"), "実測スペクトル")
+        if f:
+            self.load_measured(str(f))
+        else:
+            self.clear_measured()
+        # ---- calibration
+        k = d.get("calibration", {})
+        if k.get("data"):
+            self.cal = calibrate.Calibration.from_dict(k["data"])
+        for w, key in ((self.cal_from, "axis_from"), (self.cal_deg, "axis_degree"),
+                       (self.cal_sdeg, "sensitivity_degree")):
+            if key in k and w.findData(k[key]) >= 0:
+                w.setCurrentIndex(w.findData(k[key]))
+        self.cal_excl.setText(k.get("exclude_bands", ""))
+        for box, key, have in ((self.cal_x_on, "use_axis", self.cal.wavelength),
+                               (self.cal_s_on, "use_sensitivity", self.cal.sensitivity)):
+            with QtCore.QSignalBlocker(box):
+                box.setEnabled(bool(have))
+                box.setChecked(bool(have) and bool(k.get(key)))
+        self.lamp = None
+        self.lamp_pick.setEnabled(False)
+        lamp = k.get("lamp")
+        lf = find(lamp["file"], "水銀灯のデータ") if lamp else None
+        if lf:
+            try:
+                self.lamp = calibrate.fit_lamp(*read_spectrum(lf))
+                self.lamp_path = str(lf)
+                if lamp.get("use"):
+                    self.lamp.select(use=lamp["use"])
+                self.lamp_pick.setEnabled(True)
+            except (OSError, ValueError) as exc:
+                self.lamp = None
+                self.lamp_info.setText(f"水銀灯のデータを読めません：{exc}")
+        if self.cal.sensitivity:
+            self.on_sensitivity(self.cal.sensitivity)
+            with QtCore.QSignalBlocker(self.cal_s_on):
+                self.cal_s_on.setChecked(bool(k.get("use_sensitivity")))
+        if self.cal.wavelength:
+            self.on_axis_points(self.cal.wavelength)
+            with QtCore.QSignalBlocker(self.cal_x_on):
+                self.cal_x_on.setChecked(bool(k.get("use_axis")))
+        if self.cal.fwhm:
+            used = "，".join(f"{q:.3f}" for q in self.cal.lamp_lines)
+            self.lamp_info.setText(f"半値全幅 {self.cal.fwhm:.3f} nm（作業状態の値）"
+                                   + (f"\n使った水銀線（nm）：{used}" if used else ""))
+        if self.lamp is not None:
+            self.show_lamp_table()
+        # ---- fit
+        q = d.get("fit", {})
+        self.parts.clear()
+        self.part_list.clear()
+        for p in q.get("parts", []):
+            p = dict(p)
+            label = p.pop("label", p.get("name", ""))
+            self._append_part(p, label)
+        for w, key in ((self.fit_vib, "vib"), (self.fit_base, "baseline")):
+            if key in q and w.findData(q[key]) >= 0:
+                w.setCurrentIndex(w.findData(q[key]))
+        for w, key in ((self.fit_share, "share_T_rot"), (self.fit_fwhm, "fit_fwhm"),
+                       (self.fit_shift, "fit_shift")):
+            if key in q:
+                w.setChecked(bool(q[key]))
+        self.fit_excl.setText(q.get("exclude", ""))
+        self.fit_result = None
+        self.on_calibration()
+        # ---- files
+        fo = d.get("files", {})
+        self.file_filter.setText(fo.get("filter", ""))
+        folder = find(fo.get("folder"), "フォルダ")
+        if folder:
+            self.set_folder(str(folder), remember=False)
+        if q.get("fitted") and self.measured is not None and self.parts:
+            self.run_fit()
+
     # ------------------------------------------------------------ files
     def open_measured(self, *_):
         p, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "実測スペクトル", "", "テキスト・CSV (*.csv *.txt *.dat *.asc);;すべて (*)")
+            self, "実測スペクトル", str(self.folder or ""),
+            "テキスト・CSV (*.csv *.txt *.dat *.asc *.tsv);;すべて (*)")
         if p:
             self.load_measured(p)
 
@@ -1566,14 +2144,20 @@ class MainWindow(QtWidgets.QMainWindow):
             self.error("実測スペクトルを読めません", str(exc))
             return
         self.meas_name = pathlib.Path(path).name
+        self.meas_path = str(pathlib.Path(path).resolve())
         self.meas_info.setText(self.meas_name)
+        self.mark_loaded()
         self.meas_clear.setEnabled(True)
         self.fit_result = None
         self.sharp_btn.setChecked(False)
+        self.update_saturation()
         self.redraw()
 
     def clear_measured(self, *_):
         self.measured = self.fit_result = None
+        self.meas_path = None
+        self.mark_loaded()
+        self.update_saturation()
         self.sharp_btn.setChecked(False)
         self.meas_clear.setEnabled(False)
         self.meas_info.setText("読み込んでいません")
@@ -1630,13 +2214,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="diatomspec GUI")
-    ap.add_argument("input", nargs="?", help="TOML input file")
+    ap.add_argument("input", nargs="?", help="TOML input file, or a saved work state (.json)")
     ap.add_argument("--system", default="N2_SPS", help="built-in band system")
     a = ap.parse_args(argv)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
-    win = MainWindow(a.system, a.input)
+    session = a.input if a.input and a.input.lower().endswith(".json") else None
+    win = MainWindow(a.system, None if session else a.input)
     win.show()
+    if session:
+        win.read_session(session)
     return app.exec()
 
 

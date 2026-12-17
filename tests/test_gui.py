@@ -238,5 +238,178 @@ class TestCalibrationTab(unittest.TestCase):
             win.close()
 
 
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestFileBrowser(unittest.TestCase):
+    def test_browse_preview_load(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            x = np.linspace(330, 400, 701)
+            np.savetxt(d / "a_14kV.csv", np.column_stack([x, 100 + np.exp(-(x - 337) ** 2)]),
+                       delimiter=",")
+            (d / "b_10kV.txt").write_text("not a spectrum\n", encoding="utf-8")
+            (d / "photo.png").write_bytes(b"x")
+            (d / "sub").mkdir()
+            (d / "sub" / "c.dat").write_text("1 2\n2 3\n3 4\n4 5\n", encoding="utf-8")
+            dirs, files = gui.list_folder(d, ["14kv"])
+            self.assertEqual([q.name for q in dirs], ["sub"])
+            self.assertEqual([q.name for q in files], ["a_14kV.csv"])
+
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            before = win.settings.value("browse_dir")
+            try:
+                self.assertEqual([win.tabs.tabText(i) for i in range(win.tabs.count())],
+                                 ["ファイル", "計算", "実測とフィット", "校正"])
+                self.assertEqual(win.tabs.currentIndex(), 1)
+                self.assertTrue(win.set_folder(str(d), remember=False))
+                self.assertEqual(win.settings.value("browse_dir"), before)
+                t = win.file_table
+                names = [t.item(i, 0).text() for i in range(t.rowCount())]
+                self.assertEqual(names[0], "sub")                 # folders first
+                self.assertEqual(sorted(names[1:]), ["a_14kV.csv", "b_10kV.txt"])
+                t.sortByColumn(0, QtCore.Qt.SortOrder.DescendingOrder)
+                self.assertEqual(t.item(0, 0).text(), "sub")      # also in descending order
+                row = {t.item(i, 0).text(): i for i in range(t.rowCount())}
+
+                t.setCurrentCell(row["a_14kV.csv"], 0)            # preview
+                self.assertIsNotNone(win.preview)
+                self.assertIn("701 点", win.file_info.text())
+                self.assertIsNone(win.measured)
+                t.setCurrentCell(row["b_10kV.txt"], 0)            # unreadable: no dialog
+                self.assertIsNone(win.preview)
+                self.assertIn("読めません", win.file_info.text())
+                self.assertEqual(errors, [])
+
+                win.on_file_activated(row["a_14kV.csv"])          # load
+                self.assertEqual(win.meas_name, "a_14kV.csv")
+                self.assertTrue(t.item(row["a_14kV.csv"], 0).font().bold())
+                win.clear_measured()
+                self.assertFalse(t.item(row["a_14kV.csv"], 0).font().bold())
+
+                win.file_filter.setText("14kv")
+                win.refresh_files()
+                self.assertEqual(sorted(t.item(i, 0).text() for i in range(t.rowCount())),
+                                 ["a_14kV.csv", "sub"])
+                win.file_filter.setText("")
+                win.refresh_files()
+                row = {t.item(i, 0).text(): i for i in range(t.rowCount())}
+                win.on_file_activated(row["sub"])                 # into the subfolder
+                self.assertEqual(win.folder, (d / "sub").resolve())
+                self.assertEqual(t.item(0, 0).text(), "c.dat")
+                win.folder_up()
+                self.assertEqual(win.folder, d.resolve())
+                win.clear_preview()
+                self.assertIsNone(win.preview)
+            finally:
+                win.dir_watch.removePaths(win.dir_watch.directories())
+                win.close()
+
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestSessionAndSaturation(unittest.TestCase):
+    def test_round_trip(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        def wait(cond, n=600):
+            for _ in range(n):
+                app.processEvents()
+                QtCore.QThread.msleep(20)
+                if cond():
+                    return
+
+        def g(x, c, w, a):
+            return a * np.exp(-4 * np.log(2) * ((x - c) / w) ** 2)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "data").mkdir()
+            x = np.arange(326.0, 432.0, 0.026)
+            rng = np.random.default_rng(5)
+            plasma = 1000 + g(x, 337.1, 0.17, 60000) + g(x, 357.7, 0.17, 30000) \
+                + rng.normal(0, 20, len(x))
+            np.savetxt(d / "data" / "plasma.csv", np.column_stack([x, np.minimum(plasma, 50000)]),
+                       delimiter=",")
+            lamp = 1000 + sum(g(x, r, 0.17, a) for r, a in ((334.1484, 4000), (365.0153, 30000),
+                                                            (404.6563, 30000), (407.7837, 6000)))
+            np.savetxt(d / "data" / "hg.csv", np.column_stack([x, lamp + rng.normal(0, 20, len(x))]),
+                       delimiter=",")
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            try:
+                wait(lambda: win.worker is None and win.lines is not None)
+                win.lo.setValue(330)
+                win.hi.setValue(430)
+                win.trot.set(777)
+                win.load_measured(str(d / "data" / "plasma.csv"))
+                self.assertIsNotNone(win.saturation)            # the clipped 337 nm line
+                self.assertIn("飽和の疑い", win.sat_info.text())
+                win.redraw()
+                self.assertEqual(len(win.sat_regions), 1)
+                x2, y2, i = win.measured_on_axis(index=True)
+                self.assertTrue(win.saturated(i)[y2 >= 49999].all())          # all clipped points
+                win.sat_mode.setCurrentIndex(win.sat_mode.findData("off"))
+                self.assertIsNone(win.saturation)
+                win.redraw()
+                self.assertEqual(win.sat_regions, [])
+                win.sat_mode.setCurrentIndex(win.sat_mode.findData("level"))
+                win.sat_level.setValue(40000)
+                self.assertEqual(win.saturation.how, "given")
+
+                win.load_lamp(str(d / "data" / "hg.csv"))
+                win.show_lamp_table()
+                win.cal_table.item(0, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+                win.part_box.setCurrentIndex(win.part_box.findData("N2p_FNS"))
+                win.add_part()
+                win.fit_excl.setText("390-392")
+                win.set_folder(str(d / "data"), remember=False)
+                f = d / "work.json"
+                self.assertTrue(win.write_session(f))
+                state = win.session_state(d)
+            finally:
+                win.dir_watch.removePaths(win.dir_watch.directories())
+                win.close()
+            self.assertEqual(state["measured"]["file"]["relative"],
+                             str(pathlib.Path("data") / "plasma.csv"))
+
+            # moved together with its data: found through the relative paths
+            moved = d / "moved"
+            moved.mkdir()
+            (d / "data").rename(moved / "data")
+            f.rename(moved / "work.json")
+            win = gui.MainWindow("OH_AX")
+            win.error = lambda title, text: errors.append(text)
+            try:
+                wait(lambda: win.worker is None and win.lines is not None)
+                self.assertTrue(win.read_session(moved / "work.json"))
+                wait(lambda: win.worker is None and win.lines is not None)
+                self.assertEqual(errors, [])
+                self.assertEqual(win.system.currentData(), "N2_SPS")
+                self.assertAlmostEqual(win.trot.value(), 777)
+                self.assertEqual(win.meas_name, "plasma.csv")
+                self.assertEqual(win.saturation.how, "given")
+                self.assertEqual(win.lamp.used, [365.0153, 404.6563, 407.7837])
+                self.assertEqual([p["name"] for p in win.parts], ["N2p_FNS"])
+                self.assertEqual(win.fit_excl.text(), "390-392")
+                self.assertEqual(win.folder, (moved / "data").resolve())
+                new = win.session_state(moved)
+                for k in ("calc", "fit"):
+                    self.assertEqual(new[k], state[k], k)
+                self.assertEqual(new["calibration"]["data"], state["calibration"]["data"])
+
+                (moved / "data" / "hg.csv").unlink()            # a missing file is reported
+                self.assertTrue(win.read_session(moved / "work.json"))
+                self.assertEqual(len(errors), 1)
+                self.assertIn("hg.csv", errors[0])
+                self.assertIsNone(win.lamp)
+                self.assertFalse(win.read_session(moved / "data" / "plasma.csv"))
+            finally:
+                win.dir_watch.removePaths(win.dir_watch.directories())
+                win.close()
+
+
 if __name__ == "__main__":
     unittest.main()

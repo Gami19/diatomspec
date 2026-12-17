@@ -33,6 +33,7 @@ from scipy.interpolate import CubicSpline
 from scipy.optimize import least_squares, lsq_linear
 
 from .fit import _Grid, fit_spectrum, noise_level, read_spectrum, system_component
+from .saturation import Saturation, detect_saturation
 
 # Hg I, air wavelengths (nm): NIST Handbook of Basic Atomic Spectroscopic Data.
 # 334.148 and 407.784 are not in that table (Sansonetti et al., Appl. Opt. 35, 74 (1996)).
@@ -95,16 +96,26 @@ class Calibration:
         pathlib.Path(path).write_text(json.dumps(asdict(self), indent=1, ensure_ascii=False),
                                       encoding="utf-8")
 
+    def to_dict(self) -> dict:
+        return asdict(self)
+
     @classmethod
-    def load(cls, path):
+    def from_dict(cls, d: dict):
         try:
-            d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
             poly = {k: Polynomial(**d[k]) if d.get(k) else None
                     for k in ("wavelength", "sensitivity")}
             return cls(fwhm=d.get("fwhm"), source=d.get("source", ""),
                        lamp_lines=[float(q) for q in d.get("lamp_lines") or []], **poly)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"校正ファイルとして読めません：{exc}") from exc
+
+    @classmethod
+    def load(cls, path):
+        try:
+            d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise ValueError(f"校正ファイルとして読めません：{exc}") from exc
+        return cls.from_dict(d)
 
 
 def _poly_fit(x, y, err, degree, robust=True):
@@ -145,6 +156,7 @@ class LampResult:
     notes: list[str]
     step: float = float("nan")       # pixel spacing (nm)
     fit_notes: list = field(default_factory=list)
+    saturation: Saturation | None = None
 
     @property
     def used(self):
@@ -207,9 +219,14 @@ class LampResult:
         return p
 
 
-def fit_lamp(x, y, lines=None, search: float = 0.4) -> LampResult:
-    """Fit a Gaussian to every reference line found within +-search nm."""
+def fit_lamp(x, y, lines=None, search: float = 0.4, saturation="auto") -> LampResult:
+    """Fit a Gaussian to every reference line found within +-search nm.
+
+    saturation  "auto": detect saturated lines; "off"; or the saturation level (counts)
+    """
     x, y = np.asarray(x, float), np.asarray(y, float)
+    sat = None if saturation == "off" else detect_saturation(
+        x, y, None if saturation == "auto" else float(saturation))
     lines = HG_LINES if lines is None else lines
     sigma = noise_level(y)
     step = float(np.median(np.diff(x)))
@@ -250,11 +267,15 @@ def fit_lamp(x, y, lines=None, search: float = 0.4) -> LampResult:
         if np.count_nonzero(y[m] >= 0.999 * y[i]) >= 3:
             notes.append(f"{r:.2f} nm：頂点が平らです．飽和しているようなので自動では使いません")
             reason = "saturated"
+        elif sat is not None and sat.mask[m].any():
+            reason = "saturated"
         found.append(LampLine(r, float(s.x[1]), float(e[1]), abs(float(s.x[2])), float(e[2]),
                               float(s.x[0]), not reason, not reason, reason))
     if not found:
         raise ValueError("水銀の輝線が見つかりません（波長範囲とデータを確かめてください）")
-    out = LampResult(found, np.nan, np.nan, [], step, notes)
+    if sat is not None:
+        notes.insert(0, sat.describe() + "（その線は自動では線幅に使いません）")
+    out = LampResult(found, np.nan, np.nan, [], step, notes, sat)
     out._summarise()
     return out
 
@@ -482,6 +503,8 @@ def main(argv=None):
     ap.add_argument("--sensitivity-degree", type=int, help="default: automatic; 0: no correction")
     ap.add_argument("--exclude-band", nargs="+", default=[], metavar="NAME",
                     help='for the sensitivity, e.g. "N2_SPS (0,0)" if it is saturated')
+    ap.add_argument("--saturation", default="auto",
+                    help='"auto" (default), "off", or the saturation level in counts')
     ap.add_argument("--save", default="calibration.json")
     ap.add_argument("--out", help="write the corrected spectrum to this CSV file")
     a = ap.parse_args(argv)
@@ -492,7 +515,7 @@ def main(argv=None):
     try:
         cal, lamp = Calibration(fwhm=a.fwhm), None
         if a.lamp:
-            lamp = fit_lamp(*read_spectrum(a.lamp))
+            lamp = fit_lamp(*read_spectrum(a.lamp), saturation=a.saturation)
             if a.lamp_exclude or a.lamp_include:
                 lamp.select(exclude=a.lamp_exclude, include=a.lamp_include)
             cal.fwhm, cal.source = lamp.fwhm, pathlib.Path(a.lamp).name
@@ -508,6 +531,11 @@ def main(argv=None):
                 cal.wavelength = lamp.wavelength(a.axis_degree)
         if a.spectrum:
             x, y = read_spectrum(a.spectrum)
+            sat = None if a.saturation == "off" else detect_saturation(
+                x, y, None if a.saturation == "auto" else float(a.saturation))
+            if sat:
+                print(sat.describe())
+                x, y = x[~sat.mask], y[~sat.mask]
             w = cal.fwhm or 0.1
             if a.axis_from == "bands":
                 cal.wavelength = wavelength_from_bands(x, y, a.systems, w, a.axis_degree, a.range)
