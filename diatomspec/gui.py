@@ -355,13 +355,11 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.run_btn)
         f.addRow(self.note)
 
-        self.mode = combo([("emission", "発光"), ("absorption", "吸収")])
         self.trot = ValueSlider(20, 20000, 300, suffix=" K")
         self.tvib = ValueSlider(50, 50000, 3000, suffix=" K", step=100)
         self.use_pop = W.QCheckBox("入力ファイルの振動分布を使う")
         g2 = W.QGroupBox("温度")
         f = W.QFormLayout(g2)
-        f.addRow("種類", self.mode)
         f.addRow("回転温度", self.trot)
         f.addRow("振動温度", self.tvib)
         f.addRow("", self.use_pop)
@@ -507,8 +505,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.run_btn.clicked.connect(self.compute)
         for w in (self.vu, self.vl):
             w.returnPressed.connect(self.compute)
-        self.mode.currentIndexChanged.connect(self.on_mode)
-        self.use_pop.toggled.connect(self.on_mode)
+        self.use_pop.toggled.connect(self.on_population)
         self.profile.currentIndexChanged.connect(self.on_profile)
         self.axis_box.currentIndexChanged.connect(self.on_axis)
         for s in (self.trot, self.tvib, self.fwhm, self.fwhm_l):
@@ -709,14 +706,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._v0 = (format_levels(t["v_upper"]), format_levels(t["v_lower"]))
         self._j0 = int(t.get("Jmax", sim.get("Jmax", 60)))
         blockers = [QtCore.QSignalBlocker(w) for w in
-                    (self.axis_box, self.profile, self.mode, self.use_pop, self.lo, self.hi)]
+                    (self.axis_box, self.profile, self.use_pop, self.lo, self.hi)]
         self.vu.setText(self._v0[0])
         self.vl.setText(self._v0[1])
         self.jmax.setValue(self._j0)
         self.axis = sp.get("axis", "wavelength_air")
         self.axis_box.setCurrentIndex(self.axis_box.findData(self.axis))
         self.profile.setCurrentIndex(self.profile.findData(sp.get("profile", "gaussian")))
-        self.mode.setCurrentIndex(self.mode.findData(sim.get("mode", "emission")))
         T = sim.get("T_rot", 300.0)
         self.trot.set(T)
         self.tvib.set(sim.get("T_vib") or T)
@@ -735,7 +731,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.count.clear()
         self.marker.hide()
         self.on_profile()
-        self.on_mode()
+        self.on_population()
         self.compute()
 
     def build_config(self):
@@ -777,6 +773,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lines = lines
         self.line_cache[config_key(self.worker.cfg, self.worker.method)] = lines
         text = [self.cfg.get("system", {}).get("validation", "")] + [f"警告：{n}" for n in notes]
+        if self.cfg["simulation"].get("mode", "emission") != "emission":
+            text.append("注意：この入力ファイルは吸収の指定ですが，GUI は発光として計算します．")
         self.note.setText("\n".join(t for t in text if t))
         if self.auto_range:
             p = lines.pos[self.axis]
@@ -815,9 +813,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def uses_population(self):
         return self.use_pop.isChecked() and "vib_population" in self.cfg["simulation"]
 
-    def on_mode(self, *_):
-        self.tvib.setEnabled(self.mode.currentData() == "emission"
-                             and not self.uses_population())
+    def on_population(self, *_):
+        self.tvib.setEnabled(not self.uses_population())
         self.schedule()
 
     def on_profile(self, *_):
@@ -857,7 +854,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def intensity_args(self):
         sim = self.cfg["simulation"]
-        return dict(mode=self.mode.currentData(), T_rot=self.trot.value(),
+        return dict(mode="emission", T_rot=self.trot.value(),
                     T_vib=self.tvib.value(), units=sim.get("units", "energy"),
                     vib_population=sim["vib_population"] if self.uses_population() else None)
 
