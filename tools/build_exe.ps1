@@ -5,6 +5,7 @@ $ErrorActionPreference = "Stop"
 $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name diatomspec `
     --paths . --add-data "$PWD/diatomspec/data/systems;diatomspec/data/systems" `
+    --add-data "$PWD/diatomspec/data/icon.png;diatomspec/data" --icon "$PWD/tools/icon.ico" `
     --exclude-module matplotlib --exclude-module tkinter --specpath build tools/gui_main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $out = "dist/diatomspec"

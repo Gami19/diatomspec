@@ -1,5 +1,7 @@
 # diatomspec
 
+<p align="center"><img src="docs/logo-wide.svg" alt="diatomspec" width="520"></p>
+
 分光定数から二原子分子の回転・振動・電子スペクトルを計算する Python パッケージです。デスクトップ GUI も付いています。計算方式は 2 つあり、同じ入力ファイルから切り替えて使えます。
 
 - **方式B（既定）：有効ハミルトニアン**（PGOPHER などと同じ方式）。各振動準位 v の回転構造を、分光定数から組んだ Hund の場合 (a) 基底の行列を J ごとに対角化して求めます。入力した定数がそのまま準位に反映されます。
@@ -35,7 +37,7 @@ python -m unittest discover -s tests -t .
 
 ![GUI](docs/gui.png)
 
-**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.4.0-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。
+**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.4.1-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。
 
 **Python から使う**（リポジトリのフォルダで）：
 

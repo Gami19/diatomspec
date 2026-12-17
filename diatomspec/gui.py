@@ -2330,6 +2330,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
+    icon = pathlib.Path(__file__).with_name("data") / "icon.png"
+    if icon.exists():
+        app.setWindowIcon(QtGui.QIcon(str(icon)))
     session = a.input if a.input and a.input.lower().endswith(".json") else None
     win = MainWindow(a.system, None if session else a.input)
     win.show()

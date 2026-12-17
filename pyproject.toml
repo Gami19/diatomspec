@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diatomspec"
-version = "1.4.0"
+version = "1.4.1"
 description = "Diatomic molecular spectra from spectroscopic constants (effective Hamiltonian, Hund's case (a) basis)"
 readme = "README.md"
 license = "MIT"
@@ -24,4 +24,4 @@ diatomspec-gui = "diatomspec.gui:main"
 packages = ["diatomspec"]
 
 [tool.setuptools.package-data]
-diatomspec = ["data/systems/*.toml"]
+diatomspec = ["data/systems/*.toml", "data/icon.png"]
