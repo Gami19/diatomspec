@@ -20,7 +20,7 @@
 方式Aは同じ定数からポテンシャル曲線と結合曲線を構成して Duo の入力を生成し，変分計算で得た線リストを取り込む．
 さらに，Duo を順計算器とする Levenberg--Marquardt 法で曲線を補正し，Duo の準位を方式Bの項値に一致させる機能を実装した．
 \Nt{} 第二正帯（SPS），第一正帯（FPS），\Ntp{} 第一負帯（FNS），および OH A--X，CN 紫外系で検証した結果，方式Bのバンドヘッドは文献値と 0.1~nm 以内（OH，CN は 0.04~nm 以内）で一致し，方式A・B間の準位差は補正後 0.1~\wn{} rms（333 準位）となった．
-計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
+また，主要な二原子分子の発光系 23 種の定数を NIST WebBook の Huber--Herzberg の表から生成し，名前で呼び出して計算できるライブラリにまとめた．計算可能な範囲と限界（$J$，多重度，振動準位，状態間摂動の扱いなど）も定量的に整理した．
 \end{abstract}
 \vspace{1em}
 \end{@twocolumnfalse}
@@ -116,7 +116,7 @@ Duo 組み込みの FITTING を用いないのは，格子で与えたポテン�
 入力定数は，\Nt{} の B$^3\Pi_g$ と A$^3\Sigma_u^+$ を Western ら\cite{western}の準位ごとの値，C$^3\Pi_u$ と \Ntp{} を Huber--Herzberg\cite{hh}から取った．
 C 状態の $A=39.2$~\wn{} は Budó による値である．
 図\ref{fig:spectra}に 3 系の合成スペクトルを示す．
-バンドヘッドの計算値は SPS 0-0 で 337.08~nm（文献 337.13），FPS 2-0 で 775.32~nm（775.3），FNS 0-0 で 391.40~nm（391.44）であり，いずれも 0.1~nm 以内で一致した．
+バンドヘッドの計算値は SPS 0-0 で 337.08~nm（文献 337.13），FPS 2-0 で 775.32~nm（775.37），FNS 0-0 で 391.40~nm（391.44）であり，いずれも 0.1~nm 以内で一致した．文献値は Lofthus と Krupenie の総説\cite{lk}の表（Pearse--Gaydon などの集成）による．
 SPS が系統的に 0.05~nm 短いのは，C 状態の $\lambda,\gamma,o,p,q$ を 0 としたためと考えられる．
 
 \begin{figure*}[t]
@@ -180,6 +180,74 @@ CN & 0-0 & 388.30 & 388.34 \\
 {\footnotesize $^a$ 文献\cite{izarra}本文の 306.537 は要旨と線表から 306.357 の誤記と判断した．}
 \end{table}
 
+\section{発光系ライブラリ}
+\subsection{構成}
+プラズマ・燃焼・天体の分光でよく使う発光系を，名前で呼び出して計算できるようにした．
+収録した 23 系を表\ref{tab:systems}，計算例を図\ref{fig:systems}に示す．
+各系は本パッケージの入力ファイル（TOML）1 つで，\texttt{systems.simulate("C2\_Swan", T\_rot=4000)} のように温度・線幅・範囲を変えて計算できる．
+CLI でも \texttt{--system} と \texttt{--list-systems} で使える．
+
+\subsection{定数の生成}
+N$_2$ SPS/FPS，N$_2^+$ FNS，OH A--X，CN 紫外系は，$v$ ごとの定数を使った既存の入力をそのまま収録した．
+残る 18 系は，NIST WebBook に収録された Huber--Herzberg\cite{hh}の表を HTML から読み取り，平衡定数（$T_e,\omega_e,\omega_ex_e,\omega_ey_e,B_e,\alpha_e,\gamma_e,D_e,\beta_e$）を自動で写した．
+スピン--軌道定数 $A$，$\lambda$，$\gamma$，$\Lambda$ 型二重項 $q$ は表の脚注にしかないため手で写し，脚注番号を各ファイルに記録した．
+上の状態の $v=0$ は，表に測定値として載っている帯原点 $\nu_{00}$ に合わせて置いた．
+
+転記の検算として，$T_e$ と振動定数から計算した $\nu_{00}$ を表の値と比べた（表\ref{tab:systems}）．
+15 系で差は 1~\wn{} 以内であった．
+差が大きい系は原因を特定できた．
+CH B--X（$-170$~\wn{}）は B 状態の定数が H\&H でも不確かな値（括弧付き）である．
+CO \AA ngstr\"om 系（$-3.6$~\wn{}）は表の $\nu_{00}$ が摂動補正前の値である．
+NO の 2 系（約 $+60$~\wn{}）は，表の X$^2\Pi$ の行が $^2\Pi_{3/2}$ 成分を指していて，$\nu_{00}$ の原点がプログラムの原点（Hill--Van Vleck 式の中心）と $A/2$ だけずれる．NO は $T_e$ から配置した．
+CO$^+$ は NIST のページに定数表がなく，H$_2$ はリュードベリ状態との結合が強く有効ハミルトニアンでは精度が出ないため，収録していない．
+
+\begin{table}[t]
+\centering\scriptsize
+\caption{収録した発光系．範囲は既定の計算範囲（nm，CO 第 4 正帯は真空波長，ほかは空気波長）．$\Delta=\nu_{00}(T_e)-\nu_{00}(\text{表})$（\wn{}）．「詳細入力」は $v$ ごとの定数を使う既存の入力．}\label{tab:systems}
+\begin{tabular}{lrrr}
+\toprule
+系 & 範囲 & $\nu_{00}$（表） & $\Delta$ \\ \midrule
+AlO\_BX & 440--560 & 20635.22 & +0.00 \\
+C2\_DeslandresDAzambuja & 330--420 & 25969.19 & +0.55 \\
+C2\_Mulliken & 225--245 & 43226.74 & +0.00 \\
+C2\_Phillips & 700--1600 & 8268.16 & -0.00 \\
+C2\_Swan & 430--620 & 19378.44 & -0.00 \\
+CH\_AX & 415--445 & 23217.50 & -0.01 \\
+CH\_BX & 385--410 & 25698.20 & -170.24 \\
+CH\_CX & 305--325 & 31778.10 & -0.04 \\
+CN\_red & 500--1500 & 9117.38 & +0.00 \\
+CN\_violet & 355--425 & \multicolumn{2}{c}{詳細入力} \\
+CO\_3rdPositive & 265--385 & 35358.50 & +0.33 \\
+CO\_4thPositive & 140--280 & 64748.48 & -0.03 \\
+CO\_Angstrom & 410--670 & 22171.35 & -3.64 \\
+N2\_FPS & 560--1100 & \multicolumn{2}{c}{詳細入力} \\
+N2\_SPS & 290--410 & \multicolumn{2}{c}{詳細入力} \\
+N2p\_FNS & 350--480 & \multicolumn{2}{c}{詳細入力} \\
+N2p\_Meinel & 600--1500 & 9015.57 & +0.01 \\
+NH\_AX & 320--350 & 29776.76 & +0.04 \\
+NO\_beta & 200--400 & 45392.10 & +57.29 \\
+NO\_gamma & 200--320 & 44080.50 & +59.75 \\
+O2\_SchumannRunge & 240--480 & 49358.15 & -0.00 \\
+O2p\_FNS & 480--720 & 16666.74 & +0.12 \\
+OH\_AX & 280--330 & \multicolumn{2}{c}{詳細入力} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig/systems.pdf}
+\caption{収録した 23 系の計算例（方式B，$T_\mathrm{rot}=2000$~K，$T_\mathrm{vib}=4000$~K，各系の既定の範囲と線幅）．横軸は波長（nm）．}
+\label{fig:systems}
+\end{figure*}
+
+\subsection{検証の程度と注意}
+バンドヘッドを文献と照合したのは，詳細入力の 5 系だけである．
+残る 18 系は $\nu_{00}$ の検算のみで，平衡定数から計算しているため，高い $v$ や $J$ では 0.1~nm 程度以上ずれうる．
+CH C--X と CO 第三正帯は振動定数が不足し，RKR から求めた振動準位が $G(v)$ と最大 20~\wn{} 異なる．準位エネルギーは $G(v)$ を使うので線位置には影響しないが，Franck--Condon 因子は近似である．
+摂動（CO A$^1\Pi$ など）や前期解離（CH，O$_2$ B など）は扱わず，各系のファイルに注記した．
+方式A（Duo）でも同じ入力が使え，AlO，C$_2$ Swan，NO $\gamma$ で方式Bと同じ線の組が得られた．
+
 \section{計算可能な範囲と限界}
 表\ref{tab:limits}に実測した計算範囲をまとめる．
 計算時間は Windows 11 上の Python 3.14 による．
@@ -228,8 +296,8 @@ Duo の縮約基底は $J=0$ の振動関数から作るため，高い $J$ で�
 \section{まとめ}
 分光定数から二原子分子スペクトルを計算する diatomspec を開発した．
 有効ハミルトニアンによる方式Bは文献のバンドヘッドを 0.1~nm 以内で再現し，Duo を用いる方式Aは補正後に方式Bの準位を 0.1~\wn{} rms で再現する．
-二方式を同じ入力で比較できるため，符号規約や打ち切り誤差の検証に使える．
-今後の課題は，状態間の摂動行列要素の導入，方式Aへの多状態入力と D 項の受け渡し，高 $J$ での計算時間の短縮である．
+二方式を同じ入力で比較できるため，符号規約や打ち切り誤差の検証に使える．さらに主要な発光系 23 種を名前で呼び出せるライブラリとして収録した．
+今後の課題は，ライブラリ 18 系のバンドヘッドとの照合，状態間の摂動行列要素の導入，方式Aへの多状態入力と D 項の受け渡し，高 $J$ での計算時間の短縮である．
 
 \begin{thebibliography}{99}\small
 \bibitem{pgopher} C. M. Western, J. Quant. Spectrosc. Radiat. Transf. \textbf{186}, 221 (2017).
@@ -241,6 +309,7 @@ Duo の縮約基底は $J=0$ の振動関数から作るため，高い $J$ で�
 \bibitem{morton} D. C. Morton, Astrophys. J. Suppl. Ser. \textbf{130}, 403 (2000).
 \bibitem{western} C. M. Western \textit{et al.}, J. Quant. Spectrosc. Radiat. Transf. \textbf{219} (2018).
 \bibitem{hh} K. P. Huber, G. Herzberg, \textit{Constants of Diatomic Molecules} (Van Nostrand Reinhold, 1979).
+\bibitem{lk} A. Lofthus, P. H. Krupenie, J. Phys. Chem. Ref. Data \textbf{6}, 113 (1977).
 \bibitem{izarra} C. de Izarra, J. Phys. D: Appl. Phys. \textbf{33}, 1697 (2000).
 \end{thebibliography}
 \end{document}
