@@ -148,5 +148,19 @@ nu = max(ln.wavenumber for ln in rotational_lines(up, lo, lu, ll, determine_eta(
 out["head_numeric"] = nu - 20000
 out["head_parabola"] = (1.8 + 1.9) ** 2 / (4 * (1.9 - 1.8))
 
+# 10. OH X2Pi v=0 Lambda doubling with literature p, q (examples/oh_ax.toml)
+import tomllib
+from diatomspec.model import molecule_from_dict
+with open(HERE.parent / "examples" / "oh_ax.toml", "rb") as fh:
+    mol = molecule_from_dict(tomllib.load(fh))
+sol = solve_level(mol.states["X"], 0, 3.5)
+oh = []
+for J, om in ((1.5, 1.5), (0.5, 0.5), (2.5, 1.5)):
+    lv = [l for l in sol[J][1] if l.omega == om]
+    e = [l for l in lv if l.ef == "e"][0]
+    f = [l for l in lv if l.ef == "f"][0]
+    oh.append(dict(J=J, Omega=om, e_minus_f_MHz=(e.energy - f.energy) * 29979.2458))
+out["OH_LD"] = oh
+
 (HERE / "theory_checks.json").write_text(json.dumps(out, indent=1))
 print(json.dumps(out, indent=1))

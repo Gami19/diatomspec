@@ -55,7 +55,9 @@ NIST Chemistry WebBook の「Constants of diatomic molecules」（Huber & Herzbe
 | S. N. Yurchenko, L. Lodi, J. Tennyson, A. V. Stolyarov, Comput. Phys. Commun. **202**, 262 (2016) | 方式A で使う Duo。3j 記号の実装も Duo から移植（MIT ライセンス） |
 | Duo（ソースとビルド済み実行ファイル）: https://github.com/ExoMol/Duo | 検証に使った実行ファイル `executables/duo-win-220626.exe`。入力規約は同梱の `docs/source/*.rst`（fields, fitting, spectra など） |
 | C. M. Western, J. Quant. Spectrosc. Radiat. Transf. **186**, 221 (2017)（PGOPHER） | 有効ハミルトニアン法の考え方 |
-| J. M. Brown, A. J. Merer, J. Mol. Spectrosc. **74**, 488 (1979) | Λ型二重項の o, p, q の形 |
+| J. M. Brown, A. J. Merer, J. Mol. Spectrosc. **74**, 488 (1979)。doi:10.1016/0022-2852(79)90172-3 | Λ型二重項の o, p, q の形（未入手） |
+| K. Wohlfart et al., Stark deceleration of OH radicals in low-field-seeking and high-field-seeking quantum states, https://arxiv.org/abs/0807.4022 | OH X²Π₃/₂ J=3/2 の e 成分が Λ型二重項の下側（絶対基底状態）であるという記述。本実装の Λ型二重項の符号の確認に使用（HTML 版で確認） |
+| JPL Molecular Spectroscopy Catalog, OH (17001): https://spec.jpl.nasa.gov/ftp/pub/catalog/c017001.cat | OH X²Π の Λ型二重項の周波数（1612/1665/1667/1720 MHz など）。大きさの比較に使用。量子数の符号の意味は説明書に記載がなく、e/f の判定には使っていない |
 | E. L. Hill, J. H. Van Vleck, Phys. Rev. **32**, 250 (1928) | ²Π の解析解（テスト） |
 | A. L. G. Rees, Proc. Phys. Soc. **59**, 998 (1947) | RKR 法 |
 | D. T. Colbert, W. H. Miller, J. Chem. Phys. **96**, 1982 (1992) | sinc-DVR |

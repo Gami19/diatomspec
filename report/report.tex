@@ -252,9 +252,15 @@ $p_D$，$q_D$ はそれぞれ $p$，$q$ の部分と $\mathbf{N}^2$ の反交換
 
 この項による e/f 準位の分裂は，次の極限で簡単な形になる．
 \begin{itemize}
-\item 場合 (a) の $^2\Pi_{1/2}$：$|E_e-E_f|=(p+2q)(J+\tfrac12)$．本実装の位相規約（式(\ref{eq:sigmav})）では $E_e-E_f=-(p+2q)(J+\tfrac12)$ となった（表\ref{tab:checks}）．符号は位相規約に依存し，文献によって異なるので，$p,q$ を文献から写すときはその文献の規約を確かめる必要がある．
+\item 場合 (a) の $^2\Pi_{1/2}$：$E_e-E_f=-(p+2q)(J+\tfrac12)$（表\ref{tab:checks}）．
 \item $^1\Pi$ と，場合 (b) の極限：$|E_e-E_f|\simeq qN(N+1)$．
 \end{itemize}
+符号は e/f の定義（\ref{sec:sym}節）と式(\ref{eq:sigmav})の位相規約で決まる．
+本実装の符号が文献の定数の規約と合っていることは，OH X$^2\Pi$ で確かめた．
+文献の $p=+0.235$，$q=-0.0391$~\wn{}\cite{hh} を使うと，基底準位 $^2\Pi_{3/2}$，$J=\frac32$ の $\Lambda$ 型二重項は e が下，f が上（$E_e-E_f=-1674$~MHz）となる．
+これは「e 成分が OH の絶対的な基底状態である」という Stark 減速の実験の記述\cite{wohlfart}と一致する．
+分裂の大きさも，マイクロ波で測られた値（JPL カタログ\cite{jpl}の 4 本の超微細構造線の中心で約 1666~MHz）と 0.5\% で一致する．
+Duo（方式A）も同じ符号を与える．
 
 \subsection{対称性：パリティ，e/f，g/u と核スピン}
 \label{sec:sym}
@@ -649,13 +655,14 @@ Fortrat 放物線のヘッドとの差は，$m$ が整数に限られること�
 $^2\Sigma$，式(\ref{eq:2sigma})，$N\le150$（$D$ を含む） & 1.5e-11 \\
 $^3\Sigma^-$ の $F_2$，式(\ref{eq:3sigma})，$N\le100$ & 3.6e-12 \\
 $^2\Pi$ Hill--Van Vleck，式(\ref{eq:hvv})，$Y=-7.5$，$J\le200.5$ & 3.5e-10 \\
-$^2\Pi_{1/2}$ の $E_e-E_f$，$J=5.5$，$p+2q=0.022$（極限値 $\mp0.132$） & $A/B=10^2$：-0.1273，$10^3$：-0.1316，$10^4$：-0.1320 \\
+$^2\Pi_{1/2}$ の $E_e-E_f$，$J=5.5$，$p+2q=0.022$（極限値 $-0.132$） & $A/B=10^2$：-0.1273，$10^3$：-0.1316，$10^4$：-0.1320 \\
 $^1\Sigma$--$^1\Sigma$ Hönl--London，$J''=10$（R 11，P 10） & R 11.000000，P 10.000000 \\
 $^1\Pi$--$^1\Sigma$ Hönl--London，$J''=10$（R 12，Q 21，P 9） & R 12.000000，Q 21.000000，P 9.000000 \\
 $^3\Pi$--$^3\Pi$ の和則 $\sum S_\mathrm{rot}=2J'+1$，$J'\le29$（相対誤差） & 1.6e-15 \\
 RKR の幅 $2f$ と Morse の厳密な回転点の幅，$v\le20$（相対誤差） & 2.9e-12 \\
 sinc-DVR と Morse の厳密な $G(v)$，$v\le20$ & 4.8e-10 \\
 $D_0$：式(\ref{eq:Dpert})と Kratzer 式（\Nt{} X，Morse） & 5.7442e-06 と 5.7373e-06 \\
+OH X$^2\Pi_{3/2}$ $J=\frac32$ の $E_e-E_f$（文献\cite{wohlfart}：e が下，約 $-1666$~MHz） & -1674~MHz \\
 Fortrat ヘッド $\nu_h-\nu_0$（$B'=1.8$，$B''=1.9$） & 計算 34.200，放物線 34.225 \\
 \bottomrule
 \end{tabular}
@@ -860,6 +867,8 @@ Duo の縮約基底は $J=0$ の振動関数から作るため，高い $J$ で�
 \bibitem{western} C. M. Western \textit{et al.}, J. Quant. Spectrosc. Radiat. Transf. \textbf{219} (2018).
 \bibitem{hh} K. P. Huber, G. Herzberg, \textit{Constants of Diatomic Molecules} (Van Nostrand Reinhold, 1979).
 \bibitem{lk} A. Lofthus, P. H. Krupenie, J. Phys. Chem. Ref. Data \textbf{6}, 113 (1977).
+\bibitem{wohlfart} K. Wohlfart \textit{et al.}, arXiv:0807.4022 (2008)（OH の低電場探索・高電場探索状態の Stark 減速）．
+\bibitem{jpl} H. M. Pickett \textit{et al.}, JPL Molecular Spectroscopy Catalog, species 17001 (OH), \url{https://spec.jpl.nasa.gov/ftp/pub/catalog/c017001.cat}．
 \bibitem{izarra} C. de Izarra, J. Phys. D: Appl. Phys. \textbf{33}, 1697 (2000).
 \end{thebibliography}
 \end{document}
