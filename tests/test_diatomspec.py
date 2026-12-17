@@ -149,10 +149,11 @@ class TestAirAndExample(unittest.TestCase):
         return x[np.argmax(y)]
 
     def test_literature_band_heads(self):
-        # (file, band, literature head in air / nm)
+        # (file, band, literature head in air / nm): Lofthus & Krupenie (1977),
+        # J. Phys. Chem. Ref. Data 6, 113, Tables 29, 42, 28
         cases = [("n2_sps.toml", (0, 0), 337.13),
                  ("n2p_fns.toml", (0, 0), 391.44),
-                 ("n2_fps.toml", (2, 0), 775.3)]
+                 ("n2_fps.toml", (2, 0), 775.367)]
         for name, band, head in cases:
             with self.subTest(name=name):
                 self.assertAlmostEqual(self._peak(name, band, head - 6, head + 2),
