@@ -68,6 +68,72 @@ class TestCalibrate(unittest.TestCase):
         self.assertAlmostEqual(r.components[0].T_rot, 400, delta=10)
         self.assertAlmostEqual(r.fwhm, 0.18, delta=0.003)
 
+    def test_band_selection(self):
+        """A band made too strong (as by an overlap) spoils the curve until it is left out."""
+        bad = self.y + 8000 * gauss(self.x, 375.0, 0.5)       # on N2_SPS (1,3)
+        xc = self.x + axis_error(self.x)
+        auto = cal.sensitivity_from_bands(xc, bad, self.keys, 0.2, degree=2, select="strength")
+        names = {b["name"]: b for b in auto.bands}
+        self.assertTrue(names["N2_SPS (1,3)"]["used"])
+        self.assertGreater(auto.rms, 0.2)
+        self.assertTrue(all(b["group"] == f"{b['system']} v'={b['v']}" for b in auto.bands))
+        self.assertTrue({"weak", "overlap", "outside"} & {b["reason"] for b in auto.bands})
+        # automatic mode finds the band itself (v'=1 has more than two bands)
+        found = cal.sensitivity_from_bands(xc, bad, self.keys, 0.2, degree=2)
+        f = {b["name"]: b for b in found.bands}
+        self.assertEqual(f["N2_SPS (1,3)"]["reason"], "outlier")
+        self.assertEqual([b["name"] for b in found.bands if b["reason"] == "outlier"],
+                         ["N2_SPS (1,3)"])
+        self.assertTrue(any(n.startswith("外れ値") for n in found.notes))
+        self.assertLess(found.rms, 0.1)
+        lam = np.linspace(found.lo, found.hi, 50)
+        self.assertLess(np.ptp(found(lam) - log_response(lam)), 0.12)
+        # clean data: nothing is thrown away
+        clean = cal.sensitivity_from_bands(xc, self.y, self.keys, 0.2, degree=2)
+        self.assertFalse([b for b in clean.bands if b["reason"] == "outlier"])
+        # a progression of two bands cannot tell which band is wrong: it goes as a whole
+        two = [dict(b) for b in clean.bands]
+        k = next(i for i, b in enumerate(two) if b["name"] == "N2p_FNS (0,0)")
+        two[k]["ln_ratio"] += 0.6
+        out = cal.drop_outliers(two, 2)
+        gone = sorted(b["name"] for b in out.bands if b["reason"] == "outlier")
+        self.assertEqual(gone, sorted(b["name"] for b in clean.bands
+                                      if b["group"] == "N2p_FNS v'=0" and b["used"]))
+        # the curve alone, without fitting the spectrum again
+        quick = cal.fit_response([dict(b, selected=b["selected"] and b["name"] != "N2_SPS (1,3)")
+                                  for b in auto.bands], 2)
+        q = {b["name"]: b for b in quick.bands}
+        self.assertFalse(q["N2_SPS (1,3)"]["used"])
+        self.assertEqual(q["N2_SPS (1,3)"]["reason"], "unselected")
+        self.assertIsNotNone(q["N2_SPS (1,3)"]["residual"])    # still shown against the curve
+        self.assertLess(quick.rms, 0.1)                   # from 0.3
+        full = cal.sensitivity_from_bands(xc, bad, self.keys, 0.2, degree=2,
+                                          exclude=["N2_SPS (1,3)"])
+        lam = np.linspace(full.lo, full.hi, 50)
+        self.assertLess(np.ptp(full(lam) - quick(lam)), 0.03)
+        self.assertLess(np.ptp(full(lam) - log_response(lam)), 0.12)
+        self.assertEqual({b["name"]: b["reason"] for b in full.bands}["N2_SPS (1,3)"], "excluded")
+        # whole progressions
+        only = cal.sensitivity_from_bands(xc, self.y, self.keys, 0.2, degree=2,
+                                          use=["N2_SPS v'=0"])
+        self.assertEqual({p["group"] for p in only.points}, {"N2_SPS v'=0"})
+        self.assertTrue(all(b["reason"] in ("unselected", "weak", "overlap", "outside")
+                            for b in only.bands if b["group"] != "N2_SPS v'=0"))
+        lam = np.linspace(only.lo, only.hi, 50)
+        self.assertLess(np.ptp(only(lam) - log_response(lam)), 0.15)
+        none = [dict(b, selected=b["name"] == "N2_SPS (0,0)") for b in only.bands]
+        with self.assertRaises(ValueError):
+            cal.fit_response(none)
+        # the selection is kept in the calibration file
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "c.json"
+            cal.Calibration(sensitivity=quick).save(f)
+            back = cal.Calibration.load(f).sensitivity
+            self.assertEqual([b["selected"] for b in back.bands],
+                             [b["selected"] for b in quick.bands])
+            again = cal.fit_response(back.bands, 2)
+            np.testing.assert_allclose(again.coef, quick.coef)
+
     def test_response_needs_two_bands_of_one_level(self):
         m = (self.x > 355) & (self.x < 360)
         with self.assertRaises(ValueError):

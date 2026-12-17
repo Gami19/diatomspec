@@ -58,6 +58,7 @@ class Polynomial:
     points: list = field(default_factory=list)      # dicts, for tables and plots
     rms: float = float("nan")
     notes: list = field(default_factory=list)
+    bands: list = field(default_factory=list)       # sensitivity: every candidate band
 
     def __call__(self, x):
         """Beyond the outermost points the correction is continued as a constant."""
@@ -548,12 +549,178 @@ def wavelength_from_bands(x, y, systems, fwhm: float, degree: int = 2, range=Non
     return corr
 
 
+BAND_REASONS = {"weak": "弱すぎる", "overlap": "ほかのバンドと重なる",
+                "outside": "頭がデータの範囲外", "excluded": "外すよう指定",
+                "unselected": "選んでいない", "single": "同じ v′ のバンドがほかにない",
+                "outlier": "外れ値"}
+SELECT_MODES = ("auto", "strength")     # auto: also leave out outliers
+
+
+def group_label(system, v):
+    """Name of a v' progression, e.g. "N2_SPS v'=0"."""
+    return f"{system} v'={v}"
+
+
+def _selected(name, group, use, exclude):
+    if use is not None:
+        return name in use or group in use
+    return name not in exclude and group not in exclude
+
+
+def fit_response(bands, degree: int | None = None) -> Polynomial:
+    """ln(relative response) from the selected bands of a sensitivity calibration.
+
+    bands  dicts with name, system, v, group, wavelength, ln_ratio, error, selected
+           (Polynomial.bands); bands without ln_ratio cannot be used
+    The returned polynomial carries a copy of bands with "used" and "reason" brought
+    up to date (a selected band alone in its v' progression gives no ratio).
+    """
+    bands = [dict(b) for b in bands]
+    sel = [b for b in bands if b.get("selected") and b.get("ln_ratio") is not None]
+    groups = {}
+    for b in sel:
+        groups.setdefault(b["group"], []).append(b)
+    groups = {k: g for k, g in groups.items() if len(g) >= 2}
+    for b in bands:
+        has = b.get("ln_ratio") is not None
+        b["used"] = bool(b.get("selected")) and has and b["group"] in groups
+        if has:                          # weak, overlap, outside stay as they are
+            b["reason"] = ("" if b["used"] else "single" if b.get("selected")
+                           else b["reason"] if b.get("reason") in ("excluded", "unselected")
+                           else "unselected")
+    use = [b for b in bands if b["used"]]
+    keys = list(groups)
+    n_ratio = len(use) - len(keys)
+    if n_ratio < 1:
+        raise ValueError("同じ v′ から出るバンドが2本以上，十分な強さで，ほかのバンドと"
+                         "重ならずに写っている必要があります")
+    lam = np.array([b["wavelength"] for b in use])
+    lnr = np.array([b["ln_ratio"] for b in use])
+    s = np.array([b["error"] for b in use])
+    center, half = (lam.min() + lam.max()) / 2, max((lam.max() - lam.min()) / 2, 1e-6)
+    G = np.array([[float(b["group"] == k) for k in keys] for b in use])
+    # automatic: the lowest degree that describes the ratios within 10 %
+    tries = [min(degree, n_ratio)] if degree else range_(1, max(min(n_ratio - 2, 5), 1) + 1)
+    for deg in tries:
+        P = np.polynomial.polynomial.polyvander((lam - center) / half, deg)[:, 1:]
+        A = np.hstack([P, G])
+        robust = dict(loss="soft_l1") if n_ratio > deg + 2 else {}
+        q = least_squares(lambda p: (A @ p - lnr) / s, np.linalg.lstsq(A, lnr, rcond=None)[0],
+                          **robust).x
+        residual = lnr - A @ q
+        rms = float(np.sqrt(np.sum(residual ** 2) / max(n_ratio - deg, 1)))
+        if rms < 0.1:
+            break
+    out = Polynomial([0.0] + [float(v) for v in q[:deg]], float(center), float(half),
+                     float(lam.min()), float(lam.max()), rms=rms)
+    out.coef[0] = -float(out(np.linspace(lam.min(), lam.max(), 500)).max())
+    if degree and deg < degree:
+        out.notes.append(f"独立なバンド強度比が {n_ratio} 個しかないため，"
+                         f"次数を {degree} から {deg} に下げました")
+    order = np.argsort(lam)
+    out.points = [dict(name=use[j]["name"], group=use[j]["group"], reference=float(lam[j]),
+                       response=float(np.exp(out(lam[j]) + residual[j])),
+                       error=float(s[j]), residual=float(residual[j])) for j in order]
+    res = {use[j]["name"]: float(residual[j]) for j in range_(len(use))}
+    for b in bands:
+        b["residual"] = res.get(b["name"])
+        # deviation of the bands not used, from the curve and their own progression
+        if b["residual"] is None and b.get("ln_ratio") is not None and b["group"] in groups:
+            k = keys.index(b["group"])
+            pred = float(out(b["wavelength"]) - out.coef[0] + q[deg + k])
+            b["residual"] = float(b["ln_ratio"] - pred)
+    out.bands = bands
+    if n_ratio == deg:
+        out.notes.append("強度比の数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
+    if out.rms > 0.1:
+        out.notes.append(f"バンド強度比が校正曲線から平均 {100 * out.rms:.0f} % ずれています．"
+                         "検出器の飽和，自己吸収，バンドの重なりがないか確かめてください")
+    out.notes.append(f"有効なのは {lam.min():.0f}～{lam.max():.0f} nm だけです．外側は端の値のままです")
+    out.notes.append("使った系列：" + "，".join(f"{k}（{len(groups[k])} 本）" for k in keys))
+    return out
+
+
+def _n_ratio(p):
+    return len(p.points) - len({q["group"] for q in p.points})
+
+
+def drop_outliers(bands, degree: int | None = None, factor: float = 0.5,
+                  gain: float = 0.10) -> Polynomial:
+    """fit_response() with outlying bands left out one at a time.
+
+    Every used band is left out in turn (with its partner when its progression has only
+    two bands: one ratio cannot say which band is wrong) and the curve is refit. The
+    removal that lowers the scatter most is kept if the scatter falls below factor times
+    its value and by more than gain, and more ratios than the degree remain. Repeated
+    until nothing helps. Left-out bands get reason "outlier" and "outlier" = (scatter
+    before, scatter after).
+    """
+    bands = [dict(b) for b in bands]
+    best = fit_response(bands, degree)
+    while True:
+        used = [b for b in best.bands if b["used"]]
+        size = {}
+        for b in used:
+            size[b["group"]] = size.get(b["group"], 0) + 1
+        tried, choice = set(), None
+        for b in used:
+            drop = (frozenset(q["name"] for q in used if q["group"] == b["group"])
+                    if size[b["group"]] == 2 else frozenset([b["name"]]))
+            if drop in tried:
+                continue
+            tried.add(drop)
+            trial = [dict(q, selected=q["selected"] and q["name"] not in drop)
+                     for q in best.bands]
+            try:
+                p = fit_response(trial, degree)
+            except ValueError:
+                continue
+            if _n_ratio(p) <= len(p.coef) - 1:          # nothing left to check the curve
+                continue
+            if choice is None or p.rms < choice[1].rms:
+                choice = (drop, p)
+        if choice is None or not (choice[1].rms < factor * best.rms
+                                  and best.rms - choice[1].rms > gain):
+            break
+        drop, p = choice
+        for q in p.bands:
+            if q["name"] in drop:
+                q["reason"] = "outlier"
+                q["outlier"] = (best.rms, p.rms)
+        names = sorted(drop)
+        group = next(q["group"] for q in p.bands if q["name"] in drop)
+        what = (f"{group}（{'，'.join(n.split()[-1] for n in names)}）" if len(names) > 1
+                else names[0])
+        p.notes = [n for n in p.notes if not n.startswith("外れ値")] + [
+            n for n in best.notes if n.startswith("外れ値")]
+        p.notes.append(f"外れ値として外しました：{what}．外すとばらつき "
+                       f"{100 * best.rms:.0f} % → {100 * p.rms:.0f} %")
+        best = p
+    # outlier marks of earlier steps survive the refits
+    marks = {b["name"]: b for b in bands if b.get("reason") == "outlier"}
+    for q in best.bands:
+        if q["name"] in marks and not q["used"]:
+            q["reason"], q["outlier"] = "outlier", marks[q["name"]].get("outlier")
+    return best
+
+
 def sensitivity_from_bands(x, y, systems, fwhm: float, degree: int | None = None,
-                           range=None, baseline: int = 1, exclude=()) -> Polynomial:
+                           range=None, baseline: int = 1, exclude=(), use=None,
+                           select: str = "auto") -> Polynomial:
     """ln(relative response) from band intensity ratios within each v' progression.
 
     x must already be corrected. The response refers to the intensity units of the
-    calculation ("energy" by default). degree None: chosen automatically. exclude: band names such as "N2_SPS (0,0)"."""
+    calculation ("energy" by default). degree None: chosen automatically.
+    exclude  band names ("N2_SPS (0,0)") or progressions ("N2_SPS v'=2") not to use
+    use      if given, only these bands / progressions are used (exclude is ignored);
+             bands that are weak or overlapped are then adjusted singly as well
+    select   "auto": outlying bands are left out as well (drop_outliers); "strength":
+             only the strength and overlap rules; ignored when use is given
+    Every candidate band is listed in .bands, so that fit_response() can redo the curve
+    for another selection without fitting the spectrum again.
+    """
+    exclude = set(exclude or ())
+    use = None if use is None else set(use)
     x0, y0 = _in_range(x, y, range)
     comps = _components(systems)
     sigma = noise_level(y0)
@@ -567,28 +734,34 @@ def sensitivity_from_bands(x, y, systems, fwhm: float, degree: int | None = None
         model = np.maximum(r.model - r.baseline, 0)
         base = base + r.baseline * S
         # bands that are strong enough and not hidden under others are adjusted singly
-        free, fixed = [], np.zeros(len(x))
+        free, fixed, info = [], np.zeros(len(x)), []
         for b in bands:
             c = b["a"] * b["f"](x)
             raw = float((c * S).max())
             own = float(c @ c) / (float(c @ model) or 1.0)
-            if (raw > max(10 * sigma, 0.01 * (model * S).max()) and own > 0.75
-                    and b["name"] not in exclude and x[0] < b["peak"] < x[-1]):
-                free.append((b, c))
+            group = group_label(b["system"], b["v"])
+            inside = x[0] < b["peak"] < x[-1]
+            reason = ("outside" if not inside
+                      else "weak" if raw <= max(10 * sigma, 0.01 * (model * S).max())
+                      else "overlap" if own <= 0.75 else "")
+            chosen = _selected(b["name"], group, use, exclude)
+            d = dict(name=b["name"], system=b["system"], v=int(b["v"]), group=group,
+                     wavelength=float(b["mean"]), auto=not reason, selected=False,
+                     ln_ratio=None, error=None,
+                     reason=reason or ("" if chosen else
+                                       "unselected" if use is not None else "excluded"))
+            if inside and (not reason or (use is not None and chosen)):
+                d["selected"] = chosen
+                free.append((b, c, d))
             else:
                 fixed += c
-        groups = {}
-        for i, (b, _) in enumerate(free):
-            groups.setdefault((b["system"], b["v"]), []).append(i)
-        groups = [g for g in groups.values() if len(g) >= 2]
-        idx = [i for g in groups for i in g]
-        n_ratio = len(idx) - len(groups)
-        if n_ratio < 1:
+            info.append(d)
+        if not free:
             raise ValueError("同じ v′ から出るバンドが2本以上，十分な強さで，ほかのバンドと"
                              "重ならずに写っている必要があります")
         t = np.linspace(-1, 1, len(x))
-        B = np.column_stack([c for _, c in free] + [t ** k * model.max()
-                                                    for k in np.arange(max(baseline, 0) + 1)])
+        B = np.column_stack([c for _, c, _ in free] + [t ** k * model.max()
+                                                       for k in np.arange(max(baseline, 0) + 1)])
         nb = len(free)
         W = (S / S.max())[:, None]       # the noise was amplified by 1/S
         f = lsq_linear(B * W, (y - fixed) * W[:, 0],
@@ -596,39 +769,16 @@ def sensitivity_from_bands(x, y, systems, fwhm: float, degree: int | None = None
         res = (B @ f + fixed - y) * W[:, 0]
         cov = np.linalg.pinv((B * W).T @ (B * W)) * float(res @ res) / len(x)
         err = 3 * np.sqrt(np.diag(cov))[:nb] / f[:nb]      # residuals are correlated
-        lam = np.array([free[i][0]["mean"] for i in idx])
-        lnr = np.log(f[idx]) + (out(lam) if out else 0.0)
-        s = np.hypot(err[idx], A_ERROR)
-        center, half = (lam.min() + lam.max()) / 2, (lam.max() - lam.min()) / 2
-        G = np.array([[float(i in g) for g in groups] for i in idx])
-        # automatic: the lowest degree that describes the ratios within 10 %
-        tries = [min(degree, n_ratio)] if degree else range_(1, max(min(n_ratio - 2, 5), 1) + 1)
-        for deg in tries:
-            P = np.polynomial.polynomial.polyvander((lam - center) / half, deg)[:, 1:]
-            A = np.hstack([P, G])
-            robust = dict(loss="soft_l1") if n_ratio > deg + 2 else {}
-            q = least_squares(lambda p: (A @ p - lnr) / s, np.linalg.lstsq(A, lnr, rcond=None)[0],
-                              **robust).x
-            residual = lnr - A @ q
-            rms = float(np.sqrt(np.sum(residual ** 2) / max(n_ratio - deg, 1)))
-            if rms < 0.1:
-                break
-        out = Polynomial([0.0] + [float(v) for v in q[:deg]], float(center), float(half),
-                         float(lam.min()), float(lam.max()), rms=rms)
-        out.coef[0] = -float(out(np.linspace(lam.min(), lam.max(), 500)).max())
-    if degree and deg < degree:
-        out.notes.append(f"独立なバンド強度比が {n_ratio} 個しかないため，"
-                         f"次数を {degree} から {deg} に下げました")
-    order = np.argsort(lam)
-    out.points = [dict(name=free[idx[j]][0]["name"], reference=float(lam[j]),
-                       response=float(np.exp(out(lam[j]) + residual[j])),
-                       error=float(s[j]), residual=float(residual[j])) for j in order]
-    if n_ratio == deg:
-        out.notes.append("強度比の数が次数ぎりぎりのため，補正の良し悪しは確かめられません")
-    if out.rms > 0.1:
-        out.notes.append(f"バンド強度比が校正曲線から平均 {100 * out.rms:.0f} % ずれています．"
-                         "検出器の飽和，自己吸収，バンドの重なりがないか確かめてください")
-    out.notes.append(f"有効なのは {lam.min():.0f}～{lam.max():.0f} nm だけです．外側は端の値のままです")
+        for k, (b, _, d) in enumerate(free):
+            d["ln_ratio"] = float(np.log(f[k]) + (out(b["mean"]) if out else 0.0))
+            d["error"] = float(np.hypot(err[k], A_ERROR))
+        new = (drop_outliers(info, degree) if select == "auto" and use is None
+               else fit_response(info, degree))
+        # the curve of this round corrects the spectrum of the next one
+        out = new
+    order = sorted(range_(len(out.bands)), key=lambda i: (out.bands[i]["group"],
+                                                          out.bands[i]["wavelength"]))
+    out.bands = [out.bands[i] for i in order]
     return out
 
 
@@ -649,7 +799,15 @@ def main(argv=None):
     ap.add_argument("--axis-degree", type=int, default=2)
     ap.add_argument("--sensitivity-degree", type=int, help="default: automatic; 0: no correction")
     ap.add_argument("--exclude-band", nargs="+", default=[], metavar="NAME",
-                    help='for the sensitivity, e.g. "N2_SPS (0,0)" if it is saturated')
+                    help='bands or progressions not used for the sensitivity, e.g. '
+                         '"N2_SPS (0,0)" if it is saturated, or "N2_SPS v\'=2"')
+    ap.add_argument("--sensitivity-select", choices=SELECT_MODES, default="auto",
+                    help="auto: also leave out bands that are outliers; strength: only bands "
+                         "that are too weak or overlapped are left out")
+    ap.add_argument("--sensitivity-use", nargs="+", metavar="NAME",
+                    help='use only these bands or progressions for the sensitivity, e.g. '
+                         '"N2_SPS v\'=0" "N2_SPS v\'=1" (weak or overlapped bands named here '
+                         'are used as well)')
     ap.add_argument("--saturation", default="auto",
                     help='"auto" (default), "off", or the saturation level in counts')
     ap.add_argument("--save", default="calibration.json")
@@ -695,11 +853,16 @@ def main(argv=None):
             if a.sensitivity_degree != 0:
                 cal.sensitivity = sensitivity_from_bands(
                     cal.correct_x(x), y, a.systems, w, a.sensitivity_degree, a.range,
-                    exclude=a.exclude_band)
-                print("\nband                    wavelength  response   deviation")
-                for p in cal.sensitivity.points:
-                    print(f"{p['name']:<22} {p['reference']:10.2f} {p['response']:9.3f} "
-                          f"{100 * p['residual']:+8.1f} %")
+                    exclude=a.exclude_band, use=a.sensitivity_use,
+                    select=a.sensitivity_select)
+                resp = {p["name"]: p["response"] for p in cal.sensitivity.points}
+                print("\nband               progression     wavelength  response  deviation")
+                for b in cal.sensitivity.bands:
+                    dev = f"{100 * b['residual']:+7.1f} %" if b.get("residual") is not None else ""
+                    r = f"{resp[b['name']]:9.3f}" if b["name"] in resp else " " * 9
+                    tag = "" if b["used"] else f"  (not used: {b['reason']})"
+                    print(f"{b['name']:<18} {b['group']:<15} {b['wavelength']:10.2f} {r} "
+                          f"{dev:>10}{tag}")
                 print(*[f"note: {n}" for n in cal.sensitivity.notes], sep="\n")
             if a.out:
                 np.savetxt(a.out, np.column_stack(cal.apply(x, y)), delimiter=",", fmt="%.6g")

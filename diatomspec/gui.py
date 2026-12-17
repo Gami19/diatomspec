@@ -376,6 +376,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fit_worker = self.fit_result = self.sharp = self.cal_worker = None
         self.cal = calibrate.Calibration()
         self.lamp, self.table_kind, self.lamp_path = None, "", None
+        self.sens_rows = []
         self.preview = self.folder = self.saturation = None
         self.streak = self.streak_range = self.streak_key = None
         self.sat_regions = []
@@ -388,8 +389,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.table_timer = self._timer(250, self.update_table)
         self._build_controls()
         self._build_plot()
-        from .streak_gui import StreakWindow
-        self.streak_win = StreakWindow(self)
+        from .streak_gui import StreakPanel
+        # settings panel spans the full height; the streak image sits above the spectrum only
+        self.setCorner(Qt.Corner.TopLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomLeftCorner, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
+        self.streak_win = StreakPanel(self)
         self._build_menu()
         self.apply_theme(self.settings.value("theme", "dark"))
         if toml:
@@ -606,17 +612,33 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.cal_x_info)
 
         self.cal_sdeg = combo([(None, "自動")] + [(k, f"{k}次") for k in (1, 2, 3, 4, 5)])
+        self.cal_ssel = combo([("auto", "自動（外れ値も外す）"), ("strength", "強さと重なりだけ")])
+        self.cal_ssel.setToolTip("自動：弱いバンドと重なったバンドに加えて，外すと感度の曲線への"
+                                 "当てはまりが大きく良くなるバンド（2本だけの系列は系列ごと）を外します．"
+                                 "表のチェックを変えると，その選び方（手動）になります")
         self.cal_excl = W.QLineEdit()
-        self.cal_excl.setPlaceholderText("例：N2_SPS (0,0); N2p_FNS (0,1)")
+        self.cal_excl.setPlaceholderText("例：N2_SPS (0,0); N2_SPS v'=2")
+        self.cal_excl.setToolTip("バンド名，または系列（v′）の名前を ; で区切って書きます")
         self.cal_s_btn = W.QPushButton("感度の補正を求める")
+        self.cal_s_redo = W.QPushButton("選んだバンドで求め直す")
+        self.cal_s_redo.setEnabled(False)
+        self.cal_s_redo.setToolTip("表のチェックを変えると曲線はすぐに当て直します．"
+                                   "これは，補正したスペクトルのフィットから全部やり直します")
+        self.cal_s_pick = W.QPushButton("使うバンドを選ぶ")
+        self.cal_s_pick.setEnabled(False)
         self.cal_s_on = W.QCheckBox("補正を使う")
         self.cal_s_info = note("同じ v′ から出るバンドの強度比を，A 係数の比と比べます．"
                                "先に波長軸を補正してください．")
         g11 = W.QGroupBox("感度（A 係数）")
         f = W.QFormLayout(g11)
         f.addRow("補正の式", self.cal_sdeg)
+        f.addRow("バンドの選び方", self.cal_ssel)
         f.addRow("使わないバンド", self.cal_excl)
         f.addRow(self.cal_s_btn)
+        hs = W.QHBoxLayout()
+        hs.addWidget(self.cal_s_pick)
+        hs.addWidget(self.cal_s_redo)
+        f.addRow(hs)
         f.addRow(self.cal_s_on)
         f.addRow(self.cal_s_info)
 
@@ -696,7 +718,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sharp_btn.toggled.connect(self.on_sharpen)
         self.lamp_btn.clicked.connect(self.open_lamp)
         self.lamp_pick.clicked.connect(self.show_lamp_table)
-        self.cal_table.itemChanged.connect(self.on_lamp_check)
+        self.cal_table.itemChanged.connect(self.on_table_check)
+        self.cal_s_redo.clicked.connect(self.redo_sensitivity)
+        self.cal_s_pick.clicked.connect(lambda *_: self.show_sensitivity_table())
         self.cal_x_btn.clicked.connect(self.calibrate_axis)
         self.cal_s_btn.clicked.connect(self.calibrate_sensitivity)
         for w in (self.cal_x_on, self.cal_s_on):
@@ -717,7 +741,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_meas = self.plot.plot()
         self.c_prev = self.plot.plot()
         self.c_sharp = self.plot.plot()
+        self.hidden = set()                 # keys of curve_items() the user switched off
+        self._applying = False
+        # right click on the plot: switch curves on and off (above pyqtgraph's own items)
+        vb_menu = self.plot.getViewBox().menu
+        self.curve_menu = QtWidgets.QMenu("線の表示", vb_menu)
+        first = vb_menu.actions()[0] if vb_menu.actions() else None
+        vb_menu.insertMenu(first, self.curve_menu)
+        if first is not None:
+            vb_menu.insertSeparator(first)
+        vb_menu.aboutToShow.connect(self._curve_menu)
         self.c_sim = self.plot.plot(name="計算")
+        for key, c in (("sim", self.c_sim), ("meas", self.c_meas), ("prev", self.c_prev),
+                       ("sharp", self.c_sharp), ("stick", self.c_stick)):
+            self._mirror_visibility(key, c)
         for c in (self.c_sim, self.c_meas, self.c_sharp):     # painting dominates the redraw time
             c.setDownsampling(auto=True, method="peak")
             c.setClipToView(True)
@@ -1044,6 +1081,79 @@ class MainWindow(QtWidgets.QMainWindow):
                     vib_population=sim["vib_population"] if self.uses_population() else None)
 
     def redraw(self):
+        try:
+            self._redraw()
+        finally:
+            self.apply_visibility()
+
+    # ------------------------------------------------------------ shown curves
+    def curve_items(self):
+        """[(key, label, items, has data)] of what the main plot can show."""
+        def has(c):
+            x, _ = c.getData()
+            return x is not None and len(x) > 0
+        out = [("sim", "計算", [self.c_sim], has(self.c_sim)),
+               ("meas", "実測", [self.c_meas], has(self.c_meas)),
+               ("prev", "プレビュー", [self.c_prev], has(self.c_prev)),
+               ("sharp", "デコンボリューション", [self.c_sharp], has(self.c_sharp)),
+               ("stick", "線の位置", [self.c_stick], has(self.c_stick))]
+        for c in self.part_curves:
+            name = c.opts.get("name") or "成分"
+            out.append((f"part:{name}", f"成分：{name}", [c], True))
+        out.append(("sat", "飽和の帯", list(self.sat_regions), bool(self.sat_regions)))
+        out.append(("resid", "残差のグラフ", [self.resid], self.measured is not None))
+        return out
+
+    def _mirror_visibility(self, key, item):
+        """A click on the legend also hides a curve: remember it like the menu does."""
+        def changed():
+            if self._applying:
+                return
+            (self.hidden.discard if item.isVisible() else self.hidden.add)(key)
+        item.visibleChanged.connect(changed)
+
+    def apply_visibility(self):
+        self._applying = True
+        try:
+            self._apply_visibility()
+        finally:
+            self._applying = False
+
+    def _apply_visibility(self):
+        for key, _, items, _ in self.curve_items():
+            for it in items:
+                if key == "resid":
+                    it.setVisible(self.measured is not None and key not in self.hidden)
+                else:
+                    it.setVisible(key not in self.hidden)
+
+    def set_curve_shown(self, key, shown):
+        (self.hidden.discard if shown else self.hidden.add)(key)
+        self.apply_visibility()
+
+    def show_all_curves(self):
+        self.hidden.clear()
+        self.apply_visibility()
+
+    def _curve_menu(self):
+        """Rebuilt each time the plot's context menu opens."""
+        m = self.curve_menu
+        m.clear()
+        any_ = False
+        for key, label, _, present in self.curve_items():
+            if not present:
+                continue
+            any_ = True
+            a = m.addAction(label)
+            a.setCheckable(True)
+            a.setChecked(key not in self.hidden)
+            a.toggled.connect(lambda on, k=key: self.set_curve_shown(k, on))
+        if not any_:
+            m.addAction("表示している線がありません").setEnabled(False)
+        m.addSeparator()
+        m.addAction("すべて表示", self.show_all_curves).setEnabled(bool(self.hidden))
+
+    def _redraw(self):
         self.timer.stop()
         if self.streak is not None:
             cal = self.active_calibration().wavelength
@@ -1144,8 +1254,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.error("ストリーク", "ストリークカメラのデータを読み込んでいません．")
             return
         self.streak_win.show()
-        self.streak_win.raise_()
-        self.streak_win.activateWindow()
 
     def set_streak_range(self, t0, t1):
         """Measured spectrum = mean of the streak rows from t0 to t1."""
@@ -1238,6 +1346,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.part_curves.append(self.plot.plot(x[inside], c.curve[inside] / top,
                                                        name=c.name,
                                                        pen=pg.mkPen(col, width=1)))
+                self._mirror_visibility(f"part:{c.name}", self.part_curves[-1])
 
     def draw_sharp(self):
         self.legend.removeItem(self.c_sharp)
@@ -1572,6 +1681,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if q.reason:
                 self.cal_table.item(i, 0).setToolTip(tips[q.reason])
 
+    def on_table_check(self, item):
+        if self.table_kind == "lamp":
+            self.on_lamp_check(item)
+        elif self.table_kind == "sensitivity":
+            self.on_sensitivity_check(item)
+
     def on_lamp_check(self, item):
         if self.table_kind != "lamp" or item.column() != 0 or self.lamp is None:
             return
@@ -1592,6 +1707,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_points(self, head, rows, checks=None, kind=""):
         with QtCore.QSignalBlocker(self.cal_table):
             self.table_kind = kind
+            self.cal_table.clearSpans()
             self.cal_table.setHorizontalHeaderLabels(head)
             self.cal_table.setRowCount(len(rows))
             for i, row in enumerate(rows):
@@ -1687,21 +1803,153 @@ class MainWindow(QtWidgets.QMainWindow):
                 wavelength=self.active_calibration().wavelength).correct_x(x)
             degree = self.cal_sdeg.currentData()
             exclude = [t.strip() for t in self.cal_excl.text().split(";") if t.strip()]
+            select = self.cal_ssel.currentData()
             self.run_calibration(
                 "感度の補正", lambda: calibrate.sensitivity_from_bands(
-                    x, y, make_components(parts, self.line_cache), w, degree, exclude=exclude),
+                    x, y, make_components(parts, self.line_cache), w, degree, exclude=exclude,
+                    select=select),
                 self.on_sensitivity)
 
-    def on_sensitivity(self, p):
+    def on_sensitivity(self, p, message="感度の補正を求めました"):
         self.cal.sensitivity = p
-        self.show_points(["バンド", "波長 (nm)", "相対感度", "ずれ (%)"],
-                         [(q["name"], f"{q['reference']:.1f}", f"{q['response']:.3f}",
-                           f"{100 * q['residual']:+.1f}") for q in p.points])
+        self.show_sensitivity_table()
         self.cal_s_info.setText("\n".join(
             [f"{len(p.points)} バンド，{len(p.coef) - 1} 次式，ばらつき {100 * p.rms:.0f} %"]
             + [f"注意：{n}" for n in p.notes]))
-        self.statusBar().showMessage("感度の補正を求めました")
+        self.cal_s_pick.setEnabled(bool(p.bands))
+        self.cal_s_redo.setEnabled(bool(p.bands))
+        self.statusBar().showMessage(message)
         self.enable_calibration(self.cal_s_on)
+
+    def show_sensitivity_table(self):
+        """Candidate bands by v' progression, with checks: the bands used for the response."""
+        p = self.cal.sensitivity
+        if p is None:
+            return
+        if not p.bands:                 # calibration files of earlier versions
+            self.show_points(["バンド", "波長 (nm)", "相対感度", "ずれ (%)"],
+                             [(q["name"], f"{q['reference']:.1f}", f"{q['response']:.3f}",
+                               f"{100 * q['residual']:+.1f}") for q in p.points])
+            return
+        F, C = QtCore.Qt.ItemFlag, QtCore.Qt.CheckState
+        resp = {q["name"]: q["response"] for q in p.points}
+        groups = []
+        for b in p.bands:
+            if not groups or groups[-1][0] != b["group"]:
+                groups.append((b["group"], []))
+            groups[-1][1].append(b)
+        rows = []
+        for g, bs in groups:
+            rows.append(("group", g, bs))
+            rows.extend(("band", b["name"], b) for b in bs)
+        self.sens_rows = rows
+        bold = QtGui.QFont()
+        bold.setBold(True)
+        with QtCore.QSignalBlocker(self.cal_table):
+            self.table_kind = "sensitivity"
+            self.cal_table.clearSpans()
+            self.cal_table.setHorizontalHeaderLabels(["系列・バンド", "波長 (nm)", "相対感度",
+                                                      "ずれ (%)"])
+            self.cal_table.setRowCount(len(rows))
+            for i, (kind, name, q) in enumerate(rows):
+                if kind == "group":
+                    # weak or overlapped bands are added one by one, not with the row
+                    can = ([b for b in q if b.get("ln_ratio") is not None]
+                           or [b for b in q if self._band_choosable(b)])
+                    on = sum(b["selected"] for b in can)
+                    used = sum(b["used"] for b in q)
+                    texts = [name, "", "", f"{used} 本使用" if used else "使わない"]
+                    state = C.Checked if can and on == len(can) else C.PartiallyChecked if on else C.Unchecked
+                    tip = (f"{name}：同じ上の準位から出るバンドの組．2本以上使うと強度比が得られます"
+                           if can else f"{name}：使えるバンドがありません")
+                else:
+                    dev = (f"{100 * q['residual']:+.1f}" if q.get("residual") is not None else "")
+                    reason = calibrate.BAND_REASONS.get(q.get("reason"), "")
+                    texts = ["　" + name.split()[-1], f"{q['wavelength']:.1f}",
+                             f"{resp[name]:.3f}" if name in resp else "",
+                             dev if q["used"] or not reason else (dev + " " if dev else "") + f"（{reason}）"]
+                    state = C.Checked if q["selected"] else C.Unchecked
+                    tip = name + ("" if q["used"] else f"：使っていません（{reason}）" if reason else "")
+                    if q.get("reason") == "outlier" and q.get("outlier"):
+                        a, b = q["outlier"]
+                        tip += f"．外すと感度の曲線からのばらつきが {100 * a:.0f} % → {100 * b:.0f} % になりました"
+                    if q.get("ln_ratio") is None and self._band_choosable(q):
+                        tip += "．チェックすると，スペクトルのフィットからやり直します"
+                for j, t in enumerate(texts):
+                    item = QtWidgets.QTableWidgetItem(t)
+                    item.setToolTip(tip)
+                    if kind == "group":
+                        item.setFont(bold)
+                    if j == 0:
+                        choosable = (any(self._band_choosable(b) for b in q) if kind == "group"
+                                     else self._band_choosable(q))
+                        item.setFlags(F.ItemIsEnabled | (F.ItemIsUserCheckable if choosable
+                                                         else F.NoItemFlags))
+                        item.setCheckState(state)
+                    elif kind == "band" and not q["used"]:
+                        item.setForeground(QtGui.QColor(self.colors["faint"]))
+                    self.cal_table.setItem(i, j, item)
+                if kind == "group":
+                    self.cal_table.setSpan(i, 0, 1, 3)
+
+    @staticmethod
+    def _band_choosable(b):
+        """Bands with a measured ratio, and weak or overlapped bands inside the data."""
+        return b.get("ln_ratio") is not None or b.get("reason") in ("weak", "overlap")
+
+    def selected_bands(self, item=None):
+        """Names of the checked bands; a changed progression row sets all its bands."""
+        C = QtCore.Qt.CheckState
+        chosen = set()
+        group_state = {}
+        if item is not None and self.sens_rows[item.row()][0] == "group":
+            group_state[self.sens_rows[item.row()][1]] = item.checkState() != C.Unchecked
+        for i, (kind, name, q) in enumerate(self.sens_rows):
+            if kind != "band" or not self._band_choosable(q):
+                continue
+            if q["group"] in group_state and q.get("ln_ratio") is not None:
+                if group_state[q["group"]]:
+                    chosen.add(name)
+            elif self.cal_table.item(i, 0).checkState() == C.Checked:
+                chosen.add(name)
+        return chosen
+
+    def on_sensitivity_check(self, item):
+        if item.column() != 0 or self.cal.sensitivity is None:
+            return
+        p = self.cal.sensitivity
+        chosen = self.selected_bands(item)
+        bands = [dict(b, selected=b["name"] in chosen) for b in p.bands]
+        if any(b["selected"] and b.get("ln_ratio") is None for b in bands):
+            self.redo_sensitivity(chosen)       # weak or overlapped: fit the spectrum again
+            return
+        try:
+            new = calibrate.fit_response(bands, self.cal_sdeg.currentData())
+        except ValueError as exc:
+            self.show_sensitivity_table()          # back to the checks that worked
+            self.error("バンドの選択", str(exc))
+            return
+        self.on_sensitivity(new, f"{len(new.points)} バンドで感度の曲線を当て直しました"
+                                 f"（ばらつき {100 * new.rms:.0f} %）")
+
+    def redo_sensitivity(self, chosen=None):
+        """Full calibration with the chosen bands (default: the checks of the table)."""
+        p = self.cal.sensitivity
+        if p is None or not p.bands:
+            return
+        if not isinstance(chosen, (set, list, tuple)):
+            chosen = {b["name"] for b in p.bands if b["selected"]}
+        q = self.calibration_input("感度の補正")
+        if q:
+            x, y, parts, w = q
+            x = calibrate.Calibration(
+                wavelength=self.active_calibration().wavelength).correct_x(x)
+            degree = self.cal_sdeg.currentData()
+            use = sorted(chosen)
+            self.run_calibration(
+                "感度の補正", lambda: calibrate.sensitivity_from_bands(
+                    x, y, make_components(parts, self.line_cache), w, degree, use=use),
+                self.on_sensitivity)
 
     def enable_calibration(self, box):
         box.setEnabled(True)
@@ -1964,6 +2212,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.file_table.clearSelection()
 
     def draw_preview(self):
+        try:
+            self._draw_preview()
+        finally:
+            self.apply_visibility()
+
+    def _draw_preview(self):
         """The previewed file: dashed, scaled to 0..1 within the plotted range."""
         self.legend.removeItem(self.c_prev)
         self.c_prev.setData([], [])
@@ -2034,6 +2288,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                 axis_from=self.cal_from.currentData(),
                                 axis_degree=self.cal_deg.currentData(),
                                 sensitivity_degree=self.cal_sdeg.currentData(),
+                                sensitivity_select=self.cal_ssel.currentData(),
                                 exclude_bands=self.cal_excl.text(), lamp=lamp),
             "files": dict(folder=ref(self.folder), filter=self.file_filter.text()),
         }
@@ -2152,7 +2407,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if k.get("data"):
             self.cal = calibrate.Calibration.from_dict(k["data"])
         for w, key in ((self.cal_from, "axis_from"), (self.cal_deg, "axis_degree"),
-                       (self.cal_sdeg, "sensitivity_degree")):
+                       (self.cal_sdeg, "sensitivity_degree"),
+                       (self.cal_ssel, "sensitivity_select")):
             if key in k and w.findData(k[key]) >= 0:
                 w.setCurrentIndex(w.findData(k[key]))
         self.cal_excl.setText(k.get("exclude_bands", ""))
@@ -2250,6 +2506,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.meas_info.setText(f"{self.meas_name}（{t[0]:g}～{t[1]:g} {s.time_unit} の平均）")
             self.streak_win.set_streak(s, self.streak_range, streak)
             self.show_streak()
+            self.tabs.setCurrentWidget(self.streak_win.settings_tab)
         self.mark_loaded()
         self.meas_clear.setEnabled(True)
         self.fit_result = None

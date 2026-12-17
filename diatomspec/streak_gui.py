@@ -1,8 +1,11 @@
-"""Streak camera window of the GUI: image, time window, time profile, fits over time.
+"""Streak camera panels of the GUI: image, time window, time profile, fits over time.
 
-The main window keeps the measured spectrum; this window chooses which rows of the
-streak image (time window) make it, and fits a series of time windows with the fit
-settings of the main window.
+The main window keeps the measured spectrum; these panels choose which rows of the
+streak image (time window) make it, and fit a series of time windows with the fit
+settings of the main window. They live in the main window, only while streak data
+are loaded: the image in a dock above the spectrum (wavelength axes linked), the time
+profile and the results in a dock at the right, and the settings in a "ストリーク" tab
+of the settings panel. The docks can be moved or floated (another screen).
 """
 from __future__ import annotations
 
@@ -59,6 +62,7 @@ def _spin(decimals, lo, hi, step, suffix=""):
     s.setSingleStep(step)
     s.setSuffix(suffix)
     s.setKeyboardTracking(False)
+    s.setMinimumWidth(70)               # the wide range must not widen the settings panel
     return s
 
 
@@ -97,17 +101,18 @@ def japanese(name):
     return name
 
 
-class StreakWindow(QtWidgets.QMainWindow):
-    """Separate window owned by the main window (main)."""
+class StreakPanel(QtCore.QObject):
+    """Docks and settings tab of the main window (main) for streak camera data."""
+
+    TAB = "ストリーク"
 
     def __init__(self, main):
-        super().__init__(main, Qt.WindowType.Window)
+        super().__init__(main)
         self.main = main
         self.streak: Streak | None = None
         self.series = None            # [(a, b, FitResult | None, message)]
         self.worker = None
-        self.setWindowTitle("ストリーク — diatomspec")
-        self.resize(1180, 820)
+        self._sized = False
         self._build()
         self.spectrum_timer = QtCore.QTimer(self)
         self.spectrum_timer.setSingleShot(True)
@@ -120,6 +125,7 @@ class StreakWindow(QtWidgets.QMainWindow):
         pg.setConfigOptions(antialias=True)
         self.img_plot = pg.PlotWidget()
         self.img_plot.setLabel("left", "時間")
+        self.img_plot.invertY(True)          # time runs downwards, 0 at the top
         self.image = pg.ImageItem(axisOrder="row-major")
         self.image.setColorMap(pg.colormap.get("inferno"))
         self.img_plot.addItem(self.image)
@@ -153,13 +159,13 @@ class StreakWindow(QtWidgets.QMainWindow):
             p.getAxis("bottom").enableAutoSIPrefix(False)
             p.getAxis("left").enableAutoSIPrefix(False)
 
+        # the image shares the wavelength axis of the spectrum below it
+        self.img_plot.setXLink(self.main.plot)
+        self.img_plot.setMinimumHeight(160)
         right = W.QSplitter(Qt.Orientation.Vertical)
         right.addWidget(self.prof_plot)
         right.addWidget(self.res_plot)
-        split = W.QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self.img_plot)
-        split.addWidget(right)
-        split.setSizes([600, 420])
+        right.setMinimumWidth(260)
 
         # ---- controls
         self.info = W.QLabel()
@@ -188,10 +194,12 @@ class StreakWindow(QtWidgets.QMainWindow):
         f.addRow(self.t_note)
 
         self.w0, self.w1 = _spin(2, 0, 1e6, 0.1), _spin(2, 0, 1e6, 0.1)
+        self.w_all = W.QPushButton("全波長")
         h = W.QHBoxLayout()
         h.addWidget(self.w0, 1)
         h.addWidget(W.QLabel("～"))
         h.addWidget(self.w1, 1)
+        h.addWidget(self.w_all)
         g2 = W.QGroupBox("時間変化を見る範囲（黄色の帯）")
         f = W.QFormLayout(g2)
         f.addRow(h)
@@ -251,15 +259,21 @@ class StreakWindow(QtWidgets.QMainWindow):
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setWidget(panel)
-        area.setMinimumWidth(400)
         for kind in (W.QComboBox, W.QAbstractSpinBox):
             for w in panel.findChildren(kind):
                 w.installEventFilter(self.main.wheel_guard)
-        dock = W.QDockWidget("設定")
-        dock.setFeatures(W.QDockWidget.DockWidgetFeature.DockWidgetMovable)
-        dock.setWidget(area)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
-        self.setCentralWidget(split)
+        self.settings_tab = area
+        D = W.QDockWidget.DockWidgetFeature
+        self.image_dock = W.QDockWidget("ストリーク画像", self.main)
+        self.image_dock.setObjectName("streak_image")
+        self.side_dock = W.QDockWidget("時間変化とフィットの結果", self.main)
+        self.side_dock.setObjectName("streak_results")
+        for d, w in ((self.image_dock, self.img_plot), (self.side_dock, right)):
+            d.setWidget(w)
+            d.setFeatures(D.DockWidgetMovable | D.DockWidgetFloatable | D.DockWidgetClosable)
+            d.hide()
+        self.main.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, self.image_dock)
+        self.main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.side_dock)
 
         self.t_region.sigRegionChanged.connect(self.on_t_region)
         self.prof_region.sigRegionChanged.connect(self.on_prof_region)
@@ -271,6 +285,7 @@ class StreakWindow(QtWidgets.QMainWindow):
         for s in (self.s_from, self.s_to, self.s_width, self.s_step):
             s.valueChanged.connect(self.update_count)
         self.t_all.clicked.connect(self.whole_time)
+        self.w_all.clicked.connect(self.whole_wavelength)
         self.vmax.valueChanged.connect(self.draw_image)
         self.s_run.clicked.connect(self.run_series)
         self.s_stop.clicked.connect(self.stop_series)
@@ -357,7 +372,8 @@ class StreakWindow(QtWidgets.QMainWindow):
                 r.setRegion((self.t0.value(), self.t1.value()))
         self.draw_image()
         self.draw_profile()
-        self.img_plot.autoRange()
+        # time only: the wavelength range follows the spectrum (linked axes)
+        self.img_plot.setYRange(t[0], t[-1], padding=0.01)
         self.prof_plot.setXRange(t[0], t[-1], padding=0.02)    # the result plot follows
         self.prof_plot.enableAutoRange(axis="y")
 
@@ -432,6 +448,12 @@ class StreakWindow(QtWidgets.QMainWindow):
             self.w1.setValue(b)
         self.draw_profile()
 
+    def whole_wavelength(self, *_):
+        if self.streak is None:
+            return
+        x = self.axis_values()
+        self.w_region.setRegion((float(np.min(x)), float(np.max(x))))   # updates the rest
+
     def on_w_spin(self, *_):
         a, b = sorted((self.w0.value(), self.w1.value()))
         if b > a:
@@ -481,7 +503,7 @@ class StreakWindow(QtWidgets.QMainWindow):
         self.s_bar.setValue(0)
         self.s_bar.setFormat(f"%v / {len(windows)}")
         self.s_bar.show()
-        self.statusBar().showMessage("時間ごとにフィットしています…")
+        self.main.statusBar().showMessage("時間ごとにフィットしています…")
         self.worker.start()
 
     def stop_series(self, *_):
@@ -539,7 +561,7 @@ class StreakWindow(QtWidgets.QMainWindow):
         self.s_notes.setText("\n".join(msg))
         self.draw_series()
         done = len(rows) < self.s_bar.maximum()
-        self.statusBar().showMessage(("中止しました：" if done else "終わりました：")
+        self.main.statusBar().showMessage(("中止しました：" if done else "終わりました：")
                                      + f"{len(rows)} 回，{seconds:.1f} 秒")
 
     def draw_series(self, *_):
@@ -594,10 +616,52 @@ class StreakWindow(QtWidgets.QMainWindow):
         if p:
             try:
                 write_series(self.series, p, self.streak.time_unit)
-                self.statusBar().showMessage(f"保存しました：{p}")
+                self.main.statusBar().showMessage(f"保存しました：{p}")
             except OSError as exc:
                 self.main.error("保存できません", str(exc))
 
-    def closeEvent(self, event):
+    # ------------------------------------------------------------ in the main window
+    def show(self):
+        """Docks and settings tab appear (streak data loaded, or asked from the menu)."""
+        tabs = self.main.tabs
+        if tabs.indexOf(self.settings_tab) < 0:
+            k = next((i + 1 for i in range(tabs.count()) if tabs.tabText(i) == "実測とフィット"),
+                     tabs.count())
+            tabs.insertTab(k, self.settings_tab, self.TAB)
+        first = self.image_dock.isHidden() and self.side_dock.isHidden() and not self._sized
+        for d in (self.image_dock, self.side_dock):
+            d.show()
+            d.raise_()
+        if first:                       # later the user's arrangement is kept
+            self._sized = True
+            QtCore.QTimer.singleShot(0, self.size_docks)
+
+    def size_docks(self):
+        """The spectrum keeps most of the room: results 1/4 of the width, image 1/3 of
+        the height."""
+        m, H = self.main, Qt.Orientation
+        if not self.side_dock.isFloating():
+            m.resizeDocks([self.side_dock], [max(300, m.width() // 4)], H.Horizontal)
+        if not self.image_dock.isFloating():
+            m.resizeDocks([self.image_dock], [max(160, m.height() // 3)], H.Vertical)
+        QtCore.QTimer.singleShot(0, self._size_centre)
+
+    def _size_centre(self):
+        """Below the image: the spectrum gets most of the height, then residual and lines."""
+        split = self.main.centralWidget()
+        if isinstance(split, QtWidgets.QSplitter) and split.count() == 3:
+            h = sum(split.sizes()) or split.height()
+            split.setSizes([int(0.6 * h), int(0.18 * h), h - int(0.6 * h) - int(0.18 * h)])
+
+    def hide(self):
+        tabs = self.main.tabs
+        if tabs.indexOf(self.settings_tab) >= 0:
+            tabs.removeTab(tabs.indexOf(self.settings_tab))
+        for d in (self.image_dock, self.side_dock):
+            d.hide()
+
+    def isVisible(self):
+        return self.image_dock.isVisible() or self.main.tabs.indexOf(self.settings_tab) >= 0
+
+    def close(self):
         self.stop_series()
-        super().closeEvent(event)

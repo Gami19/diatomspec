@@ -446,6 +446,16 @@ class TestStreakWindow(unittest.TestCase):
                 win.load_measured(str(d / "n2.dac"))
                 self.assertIsNotNone(win.streak)
                 self.assertTrue(win.act_streak.isEnabled())
+                # docks in the main window and a settings tab, only while streak data are open
+                tabs = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+                self.assertEqual(tabs, ["ファイル", "計算", "実測とフィット", "ストリーク", "校正"])
+                self.assertIs(win.tabs.currentWidget(), sw.settings_tab)
+                self.assertFalse(sw.image_dock.isHidden())
+                self.assertFalse(sw.side_dock.isHidden())
+                self.assertIs(sw.image_dock.parent(), win)
+                # the image follows the wavelength range of the spectrum
+                win.plot.setXRange(370, 390, padding=0)
+                np.testing.assert_allclose(sw.img_plot.getViewBox().viewRange()[0], [370, 390])
                 np.testing.assert_allclose(win.measured[1], win.streak.data.mean(axis=0))
                 # image drawn on even axes although the rows are uneven
                 self.assertEqual(sw.image.image.shape, win.streak.data.shape)
@@ -460,6 +470,11 @@ class TestStreakWindow(unittest.TestCase):
                 sw.w0.setValue(375)
                 sw.w1.setValue(381)
                 self.assertEqual(len(sw.c_prof.getData()[1]), len(t))
+                # whole wavelength range: the profile is the sum over every column
+                sw.w_all.click()
+                np.testing.assert_allclose(sw.c_prof.getData()[1], win.streak.data.sum(axis=1))
+                # time runs downwards (0 at the top)
+                self.assertTrue(sw.img_plot.getViewBox().yInverted())
                 # fits over time with the settings of the main window
                 win.part_box.setCurrentIndex(win.part_box.findData("N2_SPS"))
                 win.add_part()
@@ -496,6 +511,135 @@ class TestStreakWindow(unittest.TestCase):
                 win.load_measured(str(d / "plain.csv"))
                 self.assertIsNone(win.streak)
                 self.assertFalse(sw.isVisible())
+                self.assertNotIn("ストリーク", [win.tabs.tabText(i) for i in range(win.tabs.count())])
+                self.assertTrue(sw.image_dock.isHidden())
                 self.assertFalse(win.act_streak.isEnabled())
             finally:
                 win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestSensitivityBands(unittest.TestCase):
+    def test_choose_bands(self):
+        from tests.test_calibrate import TestCalibrate, axis_error, gauss
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        def wait(cond, n=3000):
+            for _ in range(n):
+                app.processEvents()
+                QtCore.QThread.msleep(20)
+                if cond():
+                    return
+
+        TestCalibrate.setUpClass()
+        x = TestCalibrate.x + axis_error(TestCalibrate.x)          # axis already right
+        y = TestCalibrate.y + 8000 * gauss(TestCalibrate.x, 375.0, 0.5)
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            np.savetxt(d / "s.csv", np.column_stack([x, y]), delimiter=",")
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            C = QtCore.Qt.CheckState
+            try:
+                wait(lambda: win.worker is None and win.lines is not None)
+                win.lo.setValue(327)
+                win.hi.setValue(432)
+                win.fwhm.set(0.2)
+                win.load_measured(str(d / "s.csv"))
+                for k in ("N2_SPS", "N2p_FNS"):
+                    win.part_box.setCurrentIndex(win.part_box.findData(k))
+                    win.add_part()
+                win.cal_sdeg.setCurrentIndex(win.cal_sdeg.findData(2))
+                win.cal_ssel.setCurrentIndex(win.cal_ssel.findData("strength"))
+                win.calibrate_sensitivity()
+                wait(lambda: win.cal_worker is None)
+                self.assertEqual(errors, [])
+                self.assertEqual(win.table_kind, "sensitivity")
+                first = win.cal.sensitivity.rms
+
+                def row(name):
+                    return next(i for i, r in enumerate(win.sens_rows) if r[1] == name)
+                t = win.cal_table
+                self.assertEqual(t.item(row("N2_SPS v'=1"), 0).checkState(), C.Checked)
+                # one band out: the curve is refit at once
+                t.item(row("N2_SPS (1,3)"), 0).setCheckState(C.Unchecked)
+                self.assertIsNone(win.cal_worker)
+                self.assertLess(win.cal.sensitivity.rms, first)
+                self.assertNotIn("N2_SPS (1,3)", [p["name"] for p in win.cal.sensitivity.points])
+                self.assertEqual(t.item(row("N2_SPS v'=1"), 0).checkState(), C.PartiallyChecked)
+                # a whole progression out, and back
+                t.item(row("N2_SPS v'=0"), 0).setCheckState(C.Unchecked)
+                groups = {p["group"] for p in win.cal.sensitivity.points}
+                self.assertNotIn("N2_SPS v'=0", groups)
+                t.item(row("N2_SPS v'=0"), 0).setCheckState(C.Checked)
+                self.assertIn("N2_SPS v'=0", {p["group"] for p in win.cal.sensitivity.points})
+                # no ratio left: refused, the table keeps the last selection that worked
+                before = win.cal.sensitivity.coef
+                for g in {r[1] for r in win.sens_rows if r[0] == "group"}:
+                    t.item(row(g), 0).setCheckState(C.Unchecked)
+                self.assertTrue(errors)
+                self.assertTrue(win.cal.sensitivity.points)
+                errors.clear()
+                # full redo with the checked bands
+                t.item(row("N2_SPS v'=0"), 0).setCheckState(C.Checked)
+                win.redo_sensitivity()
+                wait(lambda: win.cal_worker is None)
+                self.assertEqual(errors, [])
+                self.assertIn("N2_SPS v'=0", {p["group"] for p in win.cal.sensitivity.points})
+                self.assertNotIn("N2_SPS (1,3)", [p["name"] for p in win.cal.sensitivity.points])
+                # the selection comes back with the work state
+                chosen = [b["selected"] for b in win.cal.sensitivity.bands]
+                path = d / "state.json"
+                self.assertTrue(win.write_session(path))
+                self.assertTrue(win.read_session(path))
+                wait(lambda: win.worker is None and win.fit_worker is None)
+                self.assertEqual([b["selected"] for b in win.cal.sensitivity.bands], chosen)
+                self.assertTrue(win.cal_s_pick.isEnabled())
+                del before
+            finally:
+                win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestCurveMenu(unittest.TestCase):
+    def test_show_and_hide_curves(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = gui.MainWindow("N2_SPS")
+        try:
+            for _ in range(600):
+                app.processEvents()
+                QtCore.QThread.msleep(20)
+                if win.worker is None and win.lines is not None:
+                    break
+            x = np.linspace(win.lo.value(), win.hi.value(), 500)
+            win.measured = (x, 1 + np.exp(-((x - x.mean()) / 0.3) ** 2))
+            win.meas_name = "m.csv"
+            win.redraw()
+            win._curve_menu()
+            acts = {a.text(): a for a in win.curve_menu.actions()}
+            self.assertIn("計算", acts)
+            self.assertIn("実測", acts)
+            self.assertIn("残差のグラフ", acts)
+            self.assertNotIn("プレビュー", acts)           # nothing to show
+            self.assertFalse(acts["すべて表示"].isEnabled())
+            acts["実測"].setChecked(False)
+            acts["残差のグラフ"].setChecked(False)
+            self.assertFalse(win.c_meas.isVisible())
+            self.assertFalse(win.resid.isVisibleTo(win))
+            win.redraw()                                     # stays hidden
+            self.assertFalse(win.c_meas.isVisible())
+            self.assertTrue(win.c_sim.isVisible())
+            win.c_sim.setVisible(False)                      # as a click on the legend
+            self.assertIn("sim", win.hidden)
+            win._curve_menu()
+            acts = {a.text(): a for a in win.curve_menu.actions()}
+            self.assertFalse(acts["計算"].isChecked())
+            self.assertTrue(acts["すべて表示"].isEnabled())
+            acts["すべて表示"].trigger()
+            self.assertTrue(win.c_meas.isVisible() and win.c_sim.isVisible())
+            self.assertTrue(win.resid.isVisibleTo(win))
+            # the menu sits in the plot's own context menu
+            self.assertIn(win.curve_menu.menuAction(), win.plot.getViewBox().menu.actions())
+        finally:
+            win.close()
