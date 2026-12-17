@@ -10,7 +10,6 @@ import argparse
 import copy
 import csv
 import json
-import os
 import pathlib
 import re
 import sys
@@ -328,13 +327,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg = self.file_cfg = self.lines = self.worker = self.measured = None
         self.fit_worker = self.fit_result = self.sharp = self.cal_worker = None
         self.cal = calibrate.Calibration()
+        self.lamp, self.table_kind = None, ""
         self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
         self.again = False
         self.x = self.y = self.inten = np.zeros(0)
         self.settings = QtCore.QSettings("diatomspec", "gui")
-        if not os.environ.get("DUO_EXE") and self.settings.value("duo_exe"):
-            os.environ["DUO_EXE"] = str(self.settings.value("duo_exe"))
         self.timer = self._timer(30, self.redraw)
         self.table_timer = self._timer(250, self.update_table)
         self._build_controls()
@@ -366,9 +364,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.system.addItem(s["name"], s["key"])
         self.system.setSizeAdjustPolicy(
             W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.method = combo([("B", "B：有効ハミルトニアン"), ("A", "A：Duo（変分計算）")])
-        self.refine = W.QCheckBox("曲線を項値に合わせて補正")
-        self.refine.setEnabled(False)
         self.vu, self.vl = W.QLineEdit(), W.QLineEdit()
         for w in (self.vu, self.vl):
             w.setToolTip("例：0-3, 5")
@@ -381,8 +376,6 @@ class MainWindow(QtWidgets.QMainWindow):
         g1 = W.QGroupBox("発光系")
         f = W.QFormLayout(g1)
         f.addRow(self.system)
-        f.addRow("計算方式", self.method)
-        f.addRow("", self.refine)
         f.addRow("v′", self.vu)
         f.addRow("v″", self.vl)
         f.addRow("J の上限", self.jmax)
@@ -520,9 +513,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lamp_btn = W.QPushButton("水銀灯のデータを読み込む…")
         self.lamp_info = note("線幅を測り，「計算」タブの半値全幅に入れます．"
                               "放電と同じスリット幅で測ったデータを使ってください．")
+        self.lamp_pick = W.QPushButton("使う水銀線を選ぶ")
+        self.lamp_pick.setToolTip("下の表に水銀線を出します．チェックを外した線は，"
+                                  "線幅と波長軸の補正に使いません．")
+        self.lamp_pick.setEnabled(False)
         g9 = W.QGroupBox("波長分解能（水銀輝線）")
         f = W.QFormLayout(g9)
         f.addRow(self.lamp_btn)
+        f.addRow(self.lamp_pick)
         f.addRow(self.lamp_info)
 
         self.cal_from = combo([("bands", "バンドヘッド"), ("lamp", "水銀輝線")])
@@ -604,8 +602,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
         self.system.activated.connect(self.on_system)
-        self.method.currentIndexChanged.connect(
-            lambda: self.refine.setEnabled(self.method.currentData() == "A"))
         self.run_btn.clicked.connect(self.compute)
         for w in (self.vu, self.vl):
             w.returnPressed.connect(self.compute)
@@ -627,6 +623,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fit_save.clicked.connect(self.save_fit)
         self.sharp_btn.toggled.connect(self.on_sharpen)
         self.lamp_btn.clicked.connect(self.open_lamp)
+        self.lamp_pick.clicked.connect(self.show_lamp_table)
+        self.cal_table.itemChanged.connect(self.on_lamp_check)
         self.cal_x_btn.clicked.connect(self.calibrate_axis)
         self.cal_s_btn.clicked.connect(self.calibrate_sensitivity)
         for w in (self.cal_x_on, self.cal_s_on):
@@ -779,8 +777,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.act_light = self._action(m, "明るい配色（論文の図など）", self.switch_theme)
         self.act_light.setCheckable(True)
         self.act_light.setChecked(self.settings.value("theme", "dark") == "light")
-        m = self.menuBar().addMenu("設定(&S)")
-        self._action(m, "Duo の実行ファイルを指定…", self.choose_duo)
 
     # ------------------------------------------------------------ inputs
     def on_system(self, *_):
@@ -847,7 +843,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.compute()
 
     def build_config(self):
-        """The configuration with the edited levels, J limit and Duo options."""
+        """The configuration with the edited levels and J limit."""
         cfg = copy.deepcopy(self.cfg)
         vu, vl = parse_levels(self.vu.text()), parse_levels(self.vl.text())
         for t in cfg["simulation"]["transitions"]:
@@ -857,8 +853,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 t["v_lower"] = vl
             if self.jmax.value() != self._j0:
                 t["Jmax"] = self.jmax.value()
-        if self.method.currentData() == "A":
-            cfg.setdefault("duo", {})["refine"] = self.refine.isChecked()
         return cfg
 
     def compute(self, *_):
@@ -870,7 +864,8 @@ class MainWindow(QtWidgets.QMainWindow):
         except ValueError as exc:
             self.error("入力の誤り", str(exc))
             return
-        self.worker = Worker(cfg, self.method.currentData(), self.cfg, self)
+        # The GUI always uses method B; method A (Duo) is in the command line version.
+        self.worker = Worker(cfg, "B", self.cfg, self)
         self.worker.finished_ok.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
         self.worker.finished.connect(self.on_finished)
@@ -895,8 +890,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     w.setValue(v)
             self.auto_range = False
         self.setWindowTitle(f"diatomspec — {self.system.currentText()}")
-        self.statusBar().showMessage(f"{len(lines):,} 本の線を {seconds:.1f} 秒で計算しました"
-                                     f"（方式{self.worker.method}）")
+        self.statusBar().showMessage(f"{len(lines):,} 本の線を {seconds:.1f} 秒で計算しました")
         self.marker.hide()
         self.redraw()
         self.reset_view()
@@ -906,9 +900,6 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         print(trace, file=sys.stderr)
         self.statusBar().showMessage("計算できませんでした")
-        if "Duo executable not found" in message:
-            message = ("Duo の実行ファイルが見つかりません．\n"
-                       "「設定」→「Duo の実行ファイルを指定…」で選んでください．")
         self.error("計算できませんでした", message)
 
     def on_finished(self):
@@ -1149,7 +1140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """The system of the calculation tab, with edited levels and J limit."""
         cfg = self.build_config()
         key = self.system.currentData() or cfg["molecule"].get("name", "input")
-        return dict(name=key, cfg=cfg, method=self.method.currentData(),
+        return dict(name=key, cfg=cfg, method="B",
                     T_rot=self.trot.value(), T_vib=self.tvib.value())
 
     def add_current(self, *_):
@@ -1327,26 +1318,87 @@ class MainWindow(QtWidgets.QMainWindow):
         except (OSError, ValueError) as exc:
             self.error("水銀灯のデータ", str(exc))
             return
+        self.cal.source = pathlib.Path(path).name
+        self.lamp_pick.setEnabled(True)
+        self.on_lamp_lines()
+        self.show_lamp_table()
+
+    def on_lamp_lines(self):
+        """The lamp or its choice of lines changed: width (and Hg axis correction) anew."""
         r = self.lamp
-        self.cal.fwhm, self.cal.source = r.fwhm, pathlib.Path(path).name
-        text = [f"{self.cal.source}：半値全幅 {r.fwhm:.3f} nm（線による差 ±{r.spread:.3f}）"]
+        self.cal.fwhm, self.cal.lamp_lines = r.fwhm, r.used
+        n = sum(l.good for l in r.lines)
+        text = [f"{self.cal.source}：半値全幅 {r.fwhm:.3f} nm"
+                f"（{n} 本の中央値，線による差 ±{r.spread:.3f}）"]
         if self.axis != "wavenumber":
             self.fwhm.set(r.fwhm)
             text.append("「計算」タブの半値全幅に入れました．")
-        self.lamp_info.setText("\n".join(text + [f"注意：{n}" for n in r.notes]))
-        self.show_points(["輝線", "測定 (nm)", "ずれ (nm)", "半値全幅"],
-                         [(f"Hg {q.reference:.3f}" + ("" if q.good else "（不使用）"),
-                           f"{q.measured:.3f}", f"{q.reference - q.measured:+.4f}",
-                           f"{q.fwhm:.3f}") for q in r.lines])
+        self.lamp_info.setText("\n".join(text + [f"注意：{q}" for q in r.notes]))
+        w = self.cal.wavelength
+        if w and w.points and all(q["name"] == "Hg" for q in w.points):
+            # the axis correction came from the lamp lines: follow the new choice
+            try:
+                self.cal.wavelength = r.wavelength(len(w.coef) - 1)
+                self.cal_x_info.setText(
+                    f"水銀線の選択に合わせて求め直しました：{len(r.used)} 本，"
+                    f"rms {self.cal.wavelength.rms:.4f} nm")
+            except ValueError as exc:
+                self.cal.wavelength = None
+                with QtCore.QSignalBlocker(self.cal_x_on):
+                    self.cal_x_on.setChecked(False)
+                self.cal_x_on.setEnabled(False)
+                self.cal_x_info.setText(f"波長軸の補正を取り消しました：{exc}")
+            self.on_calibration()
 
-    def show_points(self, head, rows):
-        self.cal_table.setHorizontalHeaderLabels(head)
-        self.cal_table.setRowCount(len(rows))
-        for i, row in enumerate(rows):
-            for j, t in enumerate(row):
-                item = QtWidgets.QTableWidgetItem(t)
-                item.setToolTip(t)
-                self.cal_table.setItem(i, j, item)
+    def show_lamp_table(self, *_):
+        if self.lamp is None:
+            return
+        reasons = calibrate.LAMP_REASONS
+        self.show_points(
+            ["使う・輝線", "測定 (nm)", "ずれ (nm)", "半値全幅"],
+            [(f"Hg {q.reference:.3f}" + (f"（{reasons[q.reason]}）" if q.reason else ""),
+              f"{q.measured:.3f}", f"{q.reference - q.measured:+.4f}", f"{q.fwhm:.3f}")
+             for q in self.lamp.lines],
+            checks=[q.good for q in self.lamp.lines], kind="lamp")
+        tips = {"overlap": "近くの弱い線と重なるため，自動では使いません",
+                "saturated": "頂点が平らで，飽和しているようなので自動では使いません",
+                "misfit": "ガウス関数の中心がピークからずれたため，自動では使いません"}
+        for i, q in enumerate(self.lamp.lines):
+            if q.reason:
+                self.cal_table.item(i, 0).setToolTip(tips[q.reason])
+
+    def on_lamp_check(self, item):
+        if self.table_kind != "lamp" or item.column() != 0 or self.lamp is None:
+            return
+        use = [q.reference for i, q in enumerate(self.lamp.lines)
+               if self.cal_table.item(i, 0) is not None
+               and self.cal_table.item(i, 0).checkState() == QtCore.Qt.CheckState.Checked]
+        try:
+            self.lamp.select(use=use)
+        except ValueError as exc:
+            with QtCore.QSignalBlocker(self.cal_table):
+                item.setCheckState(QtCore.Qt.CheckState.Checked)
+            self.error("水銀線の選択", str(exc))
+            return
+        self.on_lamp_lines()
+        self.statusBar().showMessage(
+            f"水銀線 {len(use)} 本で半値全幅 {self.lamp.fwhm:.3f} nm になりました")
+
+    def show_points(self, head, rows, checks=None, kind=""):
+        with QtCore.QSignalBlocker(self.cal_table):
+            self.table_kind = kind
+            self.cal_table.setHorizontalHeaderLabels(head)
+            self.cal_table.setRowCount(len(rows))
+            for i, row in enumerate(rows):
+                for j, t in enumerate(row):
+                    item = QtWidgets.QTableWidgetItem(t)
+                    item.setToolTip(t)
+                    if j == 0 and checks is not None:
+                        item.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled
+                                      | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+                        item.setCheckState(QtCore.Qt.CheckState.Checked if checks[i]
+                                           else QtCore.Qt.CheckState.Unchecked)
+                    self.cal_table.setItem(i, j, item)
 
     def run_calibration(self, title, task, done):
         """Run task() in the background, then done(result)."""
@@ -1395,7 +1447,7 @@ class MainWindow(QtWidgets.QMainWindow):
         degree = self.cal_deg.currentData()
         if self.cal_from.currentData() == "lamp":
             try:
-                if getattr(self, "lamp", None) is None:
+                if self.lamp is None:
                     raise ValueError("先に水銀灯のデータを読み込んでください．")
                 self.on_axis_points(self.lamp.wavelength(degree))
             except ValueError as exc:
@@ -1477,8 +1529,12 @@ class MainWindow(QtWidgets.QMainWindow):
             with QtCore.QSignalBlocker(box):
                 box.setChecked(False)
             box.setEnabled(False)
+        self.lamp = None
+        self.lamp_pick.setEnabled(False)
         if self.cal.fwhm:
-            self.lamp_info.setText(f"半値全幅 {self.cal.fwhm:.3f} nm（校正ファイルの値）")
+            used = "，".join(f"{q:.3f}" for q in self.cal.lamp_lines)
+            self.lamp_info.setText(f"半値全幅 {self.cal.fwhm:.3f} nm（校正ファイルの値）"
+                                   + (f"\n使った水銀線（nm）：{used}" if used else ""))
             if self.axis != "wavenumber":
                 self.fwhm.set(self.cal.fwhm)
         if self.cal.sensitivity:
@@ -1556,14 +1612,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def save_png(self):
         self._save("グラフを保存", "spectrum.png", "PNG (*.png)", self.write_png)
-
-    def choose_duo(self):
-        p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Duo の実行ファイル", "",
-                                                     "実行ファイル (*.exe);;すべて (*)")
-        if p:
-            os.environ["DUO_EXE"] = p
-            self.settings.setValue("duo_exe", p)
-            self.statusBar().showMessage(f"Duo：{p}")
 
     def error(self, title, text):
         QtWidgets.QMessageBox.warning(self, title, text)

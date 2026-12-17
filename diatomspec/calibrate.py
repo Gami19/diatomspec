@@ -71,6 +71,7 @@ class Calibration:
     wavelength: Polynomial | None = None
     sensitivity: Polynomial | None = None
     source: str = ""
+    lamp_lines: list = field(default_factory=list)  # Hg lines behind fwhm (nm), for the record
 
     def correct_x(self, x):
         x = np.asarray(x, float)
@@ -100,7 +101,8 @@ class Calibration:
             d = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
             poly = {k: Polynomial(**d[k]) if d.get(k) else None
                     for k in ("wavelength", "sensitivity")}
-            return cls(fwhm=d.get("fwhm"), source=d.get("source", ""), **poly)
+            return cls(fwhm=d.get("fwhm"), source=d.get("source", ""),
+                       lamp_lines=[float(q) for q in d.get("lamp_lines") or []], **poly)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ValueError(f"校正ファイルとして読めません：{exc}") from exc
 
@@ -128,6 +130,11 @@ class LampLine:
     fwhm_error: float
     height: float
     good: bool                       # used for the width and the wavelength axis
+    auto: bool = True                # the automatic choice
+    reason: str = ""                 # why the automatic choice leaves it out
+
+
+LAMP_REASONS = {"overlap": "重なり", "saturated": "飽和", "misfit": "当てはめ不良"}
 
 
 @dataclass
@@ -136,6 +143,53 @@ class LampResult:
     fwhm: float                      # median over the good lines
     spread: float                    # (max - min) / 2 of the good lines
     notes: list[str]
+    step: float = float("nan")       # pixel spacing (nm)
+    fit_notes: list = field(default_factory=list)
+
+    @property
+    def used(self):
+        return [l.reference for l in self.lines if l.good]
+
+    def find(self, wavelength, tol: float = 0.05) -> LampLine:
+        q = min(self.lines, key=lambda l: abs(l.reference - wavelength))
+        if abs(q.reference - wavelength) > tol:
+            raise ValueError(f"{wavelength:g} nm の水銀線は見つかっていません"
+                             f"（見つかった線：{', '.join(f'{l.reference:.3f}' for l in self.lines)}）")
+        return q
+
+    def select(self, use=None, exclude=(), include=()):
+        """Choose the lines for the width and the wavelength axis, then recompute.
+
+        use      wavelengths (nm) of the lines to use; None: the automatic choice
+        exclude  lines to leave out of that choice;  include: lines to add to it
+        """
+        chosen = ({self.find(w).reference for w in use} if use is not None
+                  else {l.reference for l in self.lines if l.auto})
+        chosen -= {self.find(w).reference for w in exclude}
+        chosen |= {self.find(w).reference for w in include}
+        if not chosen and (use is not None or exclude or include):
+            raise ValueError("水銀線を少なくとも1本は選んでください")
+        for l in self.lines:
+            l.good = l.reference in chosen
+        self._summarise()
+        return self
+
+    def _summarise(self):
+        good = [l for l in self.lines if l.good] or self.lines
+        w = np.array([l.fwhm for l in good])
+        notes = list(self.fit_notes)
+        if not any(l.good for l in self.lines):
+            notes.append("自動で使える線がないため，見つかった線すべての幅を使いました")
+        if w.min() < 3 * self.step:
+            notes.append(f"線幅が {w.min() / self.step:.1f} 画素しかないため，画素の幅の分だけ広めに出ます")
+        if np.ptp(w) > 0.2 * np.median(w):
+            notes.append(f"線幅が波長で変わります（{w.min():.3f}～{w.max():.3f} nm）．"
+                         "1つの値で代表させた誤差が残ります")
+        bad = [l for l in self.lines if l.good and l.reason]
+        if bad:
+            notes.append("自動では外す線を使っています：" + "，".join(
+                f"{l.reference:.3f} nm（{LAMP_REASONS[l.reason]}）" for l in bad))
+        self.fwhm, self.spread, self.notes = float(np.median(w)), float(np.ptp(w) / 2), notes
 
     def wavelength(self, degree: int = 2) -> Polynomial:
         """Axis correction from the lamp lines (same grating position required)."""
@@ -190,22 +244,19 @@ def fit_lamp(x, y, lines=None, search: float = 0.4) -> LampResult:
                           x_scale=[h, w0, w0])
         cov = np.linalg.pinv(s.jac.T @ s.jac) * 2 * s.cost / max(m.sum() - 3, 1)
         e = np.sqrt(np.diag(cov))
-        ok = bool(lines[r]) and abs(s.x[1] - x[i]) < w0 / 2
+        reason = "" if lines[r] else "overlap"
+        if abs(s.x[1] - x[i]) >= w0 / 2:
+            reason = "misfit"
         if np.count_nonzero(y[m] >= 0.999 * y[i]) >= 3:
-            notes.append(f"{r:.2f} nm：頂点が平らです．飽和しているようなので使いません")
-            ok = False
+            notes.append(f"{r:.2f} nm：頂点が平らです．飽和しているようなので自動では使いません")
+            reason = "saturated"
         found.append(LampLine(r, float(s.x[1]), float(e[1]), abs(float(s.x[2])), float(e[2]),
-                              float(s.x[0]), ok))
-    good = [l for l in found if l.good] or found
-    if not good:
+                              float(s.x[0]), not reason, not reason, reason))
+    if not found:
         raise ValueError("水銀の輝線が見つかりません（波長範囲とデータを確かめてください）")
-    w = np.array([l.fwhm for l in good])
-    if w.min() < 3 * step:
-        notes.append(f"線幅が {w.min() / step:.1f} 画素しかないため，画素の幅の分だけ広めに出ます")
-    if np.ptp(w) > 0.2 * np.median(w):
-        notes.append(f"線幅が波長で変わります（{w.min():.3f}～{w.max():.3f} nm）．"
-                     "1つの値で代表させた誤差が残ります")
-    return LampResult(found, float(np.median(w)), float(np.ptp(w) / 2), notes)
+    out = LampResult(found, np.nan, np.nan, [], step, notes)
+    out._summarise()
+    return out
 
 
 # ---------------------------------------------------------------- bands
@@ -419,6 +470,10 @@ def main(argv=None):
                                  description="Wavelength, resolution and sensitivity calibration")
     ap.add_argument("spectrum", nargs="?", help="measured plasma spectrum (CSV/text)")
     ap.add_argument("--lamp", help="Hg lamp spectrum: instrument width")
+    ap.add_argument("--lamp-exclude", nargs="+", type=float, default=[], metavar="NM",
+                    help="Hg lines to leave out, e.g. 365.02 404.66")
+    ap.add_argument("--lamp-include", nargs="+", type=float, default=[], metavar="NM",
+                    help="Hg lines to use although the automatic choice leaves them out")
     ap.add_argument("--systems", nargs="+", default=["N2_SPS"], metavar="KEY")
     ap.add_argument("--fwhm", type=float, help="starting value (nm) when no lamp is given")
     ap.add_argument("--range", type=float, nargs=2, metavar=("LO", "HI"))
@@ -438,11 +493,15 @@ def main(argv=None):
         cal, lamp = Calibration(fwhm=a.fwhm), None
         if a.lamp:
             lamp = fit_lamp(*read_spectrum(a.lamp))
+            if a.lamp_exclude or a.lamp_include:
+                lamp.select(exclude=a.lamp_exclude, include=a.lamp_include)
             cal.fwhm, cal.source = lamp.fwhm, pathlib.Path(a.lamp).name
+            cal.lamp_lines = lamp.used
             print("Hg line    measured    offset     FWHM")
             for q in lamp.lines:
                 print(f"{q.reference:9.4f} {q.measured:10.4f} {q.reference - q.measured:+9.4f} "
-                      f"{q.fwhm:8.4f}{'' if q.good else '   (not used)'}")
+                      f"{q.fwhm:8.4f}{'' if q.good else '   (not used)'}"
+                      f"{'   [' + q.reason + ']' if q.reason else ''}")
             print(f"FWHM = {lamp.fwhm:.4f} nm (+-{lamp.spread:.4f})",
                   *[f"note: {n}" for n in lamp.notes], sep="\n")
             if a.axis_from == "lamp":

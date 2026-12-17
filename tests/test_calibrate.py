@@ -91,6 +91,45 @@ class TestCalibrate(unittest.TestCase):
         with self.assertRaises(ValueError):
             cal.fit_lamp(self.x, 3000 + np.random.default_rng(2).normal(0, 30, len(self.x)))
 
+    def test_lamp_selection(self):
+        y = 3000 + np.random.default_rng(3).normal(0, 30, len(self.x))
+        for r, a, w in ((334.1484, 4000, 0.15), (365.0153, 30000, 0.17), (365.4836, 19000, 0.17),
+                        (366.3279, 14000, 0.17), (404.6563, 30000, 0.20), (407.7837, 6000, 0.20)):
+            y += a * gauss(self.x, r, w)
+        r = cal.fit_lamp(self.x, y)
+        q = {l.reference: l for l in r.lines}
+        self.assertEqual(q[366.3279].reason, "overlap")
+        self.assertFalse(q[366.3279].good)
+        auto = r.used
+        self.assertEqual(len(auto), 5)
+        # only the two lines near 405 nm: their width
+        r.select(use=[404.66, 407.78])
+        self.assertEqual(r.used, [404.6563, 407.7837])
+        self.assertAlmostEqual(r.fwhm, 0.20, delta=0.004)
+        self.assertEqual(len(r.wavelength(1).points), 2)
+        with self.assertRaises(ValueError):
+            r.wavelength(2)
+        # an automatically excluded line can be added; the notes say so
+        r.select(include=[366.33], exclude=[334.15])
+        self.assertIn(366.3279, r.used)
+        self.assertNotIn(334.1484, r.used)
+        self.assertTrue(any("重なり" in n for n in r.notes))
+        r.select()
+        self.assertEqual(r.used, auto)
+        with self.assertRaises(ValueError):
+            r.select(use=[])
+        with self.assertRaises(ValueError):
+            r.select(exclude=[500.0])
+        # command line: the choice is stored with the calibration
+        with tempfile.TemporaryDirectory() as d:
+            f, out = pathlib.Path(d) / "hg.csv", pathlib.Path(d) / "c.json"
+            np.savetxt(f, np.column_stack([self.x, y]), delimiter=",")
+            self.assertEqual(cal.main([
+                "--lamp", str(f), "--lamp-exclude", "334.15", "365.02",
+                "--sensitivity-degree", "0", "--save", str(out)]), 0)
+            c = cal.Calibration.load(out)
+        self.assertEqual(c.lamp_lines, [365.4836, 404.6563, 407.7837])
+
     def test_einstein_coefficients(self):
         """Branching ratios of the line lists against Gilmore et al. (1992)."""
         table = {0: {(0, 0): 1.31e7, (0, 1): 8.84e6, (0, 2): 3.56e6, (1, 0): 1.19e7,

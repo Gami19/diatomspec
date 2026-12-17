@@ -177,6 +177,12 @@ class TestCalibrationTab(unittest.TestCase):
             app.sendEvent(win.fit_base, e)
             self.assertEqual(win.fit_base.currentData(), 0)
 
+            # method A (Duo) is not offered in the GUI any more
+            self.assertFalse(hasattr(win, "method"))
+            self.assertNotIn("設定", [m.title().split("(")[0] for m in win.menuBar().findChildren(
+                QtWidgets.QMenu) if m.title()])
+            self.assertEqual(win.current_part()["method"], "B")
+
             win.meas_name = "test"
             win.measured = (np.linspace(330, 400, 701), np.linspace(1, 2, 701))
             p = calibrate.Polynomial([0.1], 360, 30, 330, 400)
@@ -194,6 +200,40 @@ class TestCalibrationTab(unittest.TestCase):
             win.cal_s_on.setChecked(False)
             x, y = win.measured_on_axis()
             np.testing.assert_allclose(y, win.measured[1])
+
+            # Hg lamp: unticking lines in the table changes the width and the Hg axis fit
+            xs = np.arange(326.0, 432.0, 0.03)
+            ys = 3000 + np.random.default_rng(4).normal(0, 30, len(xs))
+            for r, a, w in ((334.1484, 4000, 0.15), (365.0153, 30000, 0.17),
+                            (404.6563, 30000, 0.20), (407.7837, 6000, 0.20)):
+                ys += a * np.exp(-4 * np.log(2) * ((xs - r) / w) ** 2)
+            with tempfile.TemporaryDirectory() as d:
+                f = pathlib.Path(d) / "hg.csv"
+                np.savetxt(f, np.column_stack([xs, ys]), delimiter=",")
+                win.load_lamp(str(f))
+            self.assertEqual(win.table_kind, "lamp")
+            self.assertEqual(win.cal_table.rowCount(), 4)
+            w4 = win.cal.fwhm
+            win.cal_from.setCurrentIndex(1)
+            win.cal_deg.setCurrentIndex(1)
+            win.calibrate_axis()
+            self.assertEqual(len(win.cal.wavelength.points), 4)
+            win.show_lamp_table()
+            for i in (0, 1):                     # 334 and 365 nm out
+                win.cal_table.item(i, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+            self.assertEqual(win.cal.lamp_lines, [404.6563, 407.7837])
+            self.assertAlmostEqual(win.cal.fwhm, 0.20, delta=0.004)
+            self.assertNotAlmostEqual(win.cal.fwhm, w4, delta=0.005)
+            self.assertAlmostEqual(win.fwhm.value(), win.cal.fwhm, places=3)
+            self.assertEqual(len(win.cal.wavelength.points), 2)
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            win.cal_table.item(2, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+            self.assertIsNone(win.cal.wavelength)          # 1 line: no 1st-degree fit
+            win.cal_table.item(3, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
+            self.assertEqual(len(errors), 1)               # the last line stays
+            self.assertEqual(win.cal_table.item(3, 0).checkState(), QtCore.Qt.CheckState.Checked)
+            self.assertEqual(win.cal.lamp_lines, [407.7837])
         finally:
             win.close()
 
