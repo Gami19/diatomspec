@@ -115,6 +115,10 @@ SPS が系統的に 0.05〜0.07 nm（約 5 cm⁻¹）短波長側にずれてい
 ![OH A-X](docs/oh_ax.png)
 ![CN violet](docs/cn_violet.png)
 
+## 文献
+
+使った文献・リンクの一覧と確認状況は [references/README.md](references/README.md) にあります。
+
 ## 報告書
 
 手法・検証・計算可能な範囲と限界をまとめた二段組の報告書：[report/report.pdf](report/report.pdf)（ソースは `report/report.tex`、図は `report/make_figures.py` で再生成）。
