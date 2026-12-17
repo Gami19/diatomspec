@@ -291,7 +291,8 @@ def run_duo(input_text: str, executable: str | None = None, workdir: str | None 
     (wd / "duo.inp").write_text(input_text, encoding="utf-8")
     with open(wd / "duo.inp", "rb") as fin, open(wd / "duo.out", "wb") as fout:
         p = subprocess.run([exe], stdin=fin, stdout=fout, stderr=subprocess.STDOUT,
-                           cwd=wd, timeout=timeout)
+                           cwd=wd, timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     out = (wd / "duo.out").read_text(encoding="utf-8", errors="replace")
     if p.returncode != 0 or "error" in out[-3000:].lower() and "End of duo" not in out:
         tail = "\n".join(out.splitlines()[-30:])

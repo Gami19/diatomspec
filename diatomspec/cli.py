@@ -10,7 +10,8 @@ from .spectrum import (BandSpec, compute_lines, add_intensities, synthesize,
                        write_lines, write_spectrum)
 
 
-def run(cfg: dict, method: str | None = None):
+def compute_rows(cfg: dict, method: str | None = None):
+    """Line list without intensities: (molecule, rows)."""
     mol = molecule_from_dict(cfg)
     sim = cfg.get("simulation", {})
     rows = []
@@ -49,6 +50,12 @@ def run(cfg: dict, method: str | None = None):
                       f"({duo_report['n_data']} levels)")
         else:
             raise ValueError(f"unknown method {method!r} (use 'B' or 'A')")
+    return mol, rows
+
+
+def run(cfg: dict, method: str | None = None):
+    mol, rows = compute_rows(cfg, method)
+    sim = cfg.get("simulation", {})
     add_intensities(rows, mode=sim.get("mode", "emission"),
                     T_rot=sim.get("T_rot", 300.0), T_vib=sim.get("T_vib"),
                     units=sim.get("units", "energy"),

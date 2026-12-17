@@ -1,0 +1,125 @@
+"""GUI tests (offscreen); skipped when PySide6 / pyqtgraph are not installed."""
+import os
+import pathlib
+import tempfile
+import unittest
+
+import numpy as np
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6 import QtCore, QtWidgets
+    from diatomspec import gui
+except (ImportError, SystemExit):
+    gui = None
+
+from diatomspec import systems
+from diatomspec.cli import compute_rows
+from diatomspec.spectrum import add_intensities
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestNumerics(unittest.TestCase):
+    def test_levels(self):
+        self.assertEqual(gui.parse_levels("0-3, 5"), [0, 1, 2, 3, 5])
+        self.assertEqual(gui.format_levels([5, 0, 1, 2, 3]), "0-3, 5")
+        for bad in ("", "a", "3-1", "-1"):
+            with self.assertRaises(ValueError):
+                gui.parse_levels(bad)
+
+    def test_axis_round_trip(self):
+        x = np.array([200.0, 337.1, 900.0])
+        for a, _ in gui.AXES[1:]:
+            back = gui.convert_axis(gui.convert_axis(x, "wavelength_air", a), a, "wavelength_air")
+            np.testing.assert_allclose(back, x, atol=1e-6)
+
+    def test_intensity_equals_library(self):
+        _, rows = compute_rows(systems.configure("OH_AX", Jmax=15))
+        L = gui.LineArrays(rows)
+        for kw in (dict(mode="emission", T_rot=1500, T_vib=4000),
+                   dict(mode="emission", T_rot=700, units="photons",
+                        vib_population={"0": 1.0, "1": 0.3}),
+                   dict(mode="absorption", T_rot=900)):
+            add_intensities(rows, **kw)
+            np.testing.assert_allclose(L.intensity(**kw), [r["intensity"] for r in rows],
+                                       rtol=1e-10)
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestWindow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        cls.win = gui.MainWindow("OH_AX")
+        cls.errors = []
+        cls.win.error = lambda title, text: cls.errors.append((title, text))
+        cls.wait()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.win.close()
+
+    @classmethod
+    def wait(cls):
+        if cls.win.worker is not None:
+            loop = QtCore.QEventLoop()
+            cls.win.computed.connect(loop.quit)
+            QtCore.QTimer.singleShot(120_000, loop.quit)
+            loop.exec()
+        assert cls.win.worker is None, "calculation did not finish"
+
+    def setUp(self):
+        self.errors.clear()
+
+    def test_matches_simulate(self):
+        w = self.win
+        w.trot.set(2000)
+        w.tvib.set(2500)
+        w.redraw()
+        ref = systems.simulate("OH_AX", T_rot=2000, T_vib=2500)
+        y = np.interp(ref["x"], w.x, w.y)
+        self.assertLess(np.abs(y - ref["y"]).max(), 0.01)
+
+    def test_measured_overlay_recovers_itself(self):
+        w = self.win
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "m.csv"
+            w.write_spectrum_csv(str(p))
+            x, y = gui.read_spectrum(p)
+            p.write_text("波長,強度\n" + "\n".join(f"{a},{3 * b + 7}" for a, b in zip(x, y)),
+                         encoding="cp932")
+            w.load_measured(p)
+        self.assertEqual(self.errors, [])
+        self.assertLess(np.abs(w.c_resid.getData()[1]).max(), 1e-4)
+        w.clear_measured()
+
+    def test_axis_switch_and_back(self):
+        w = self.win
+        before = w.lo.value(), w.hi.value(), w.fwhm.value()
+        w.axis_box.setCurrentIndex(2)
+        self.assertGreater(w.y.max(), 0.99)
+        w.axis_box.setCurrentIndex(0)
+        np.testing.assert_allclose((w.lo.value(), w.hi.value(), w.fwhm.value()), before, rtol=2e-3)
+
+    def test_table_filter_and_sort(self):
+        w = self.win
+        w.filter.setText("R11")
+        w.update_table()
+        m = w.model
+        self.assertGreater(m.rowCount(), 0)
+        self.assertTrue(all("R11" in m.columns[3][i] for i in m.order))
+        self.assertTrue((np.diff(m.columns[1][m.order]) <= 0).all())
+        w.filter.clear()
+
+    def test_bad_levels_are_reported(self):
+        w = self.win
+        old = w.vu.text()
+        w.vu.setText("x")
+        w.compute()
+        self.assertEqual(len(self.errors), 1)
+        self.assertIsNone(w.worker)
+        w.vu.setText(old)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -145,6 +145,13 @@ def synthesize(rows: list[dict], axis: str = "wavelength_air", lo: float | None 
            "wavenumber": "wavenumber"}[axis]
     pos = np.array([r[col] for r in rows])
     inten = np.array([r["intensity"] for r in rows])
+    return convolve_lines(pos, inten, lo, hi, step, profile, fwhm, fwhm_lorentz)
+
+
+def convolve_lines(pos, inten, lo: float | None = None, hi: float | None = None,
+                   step: float = 0.002, profile: str = "gaussian",
+                   fwhm: float = 0.05, fwhm_lorentz: float = 0.0):
+    """synthesize() for arrays of line positions and intensities."""
     lo = pos.min() - 5 * fwhm if lo is None else lo
     hi = pos.max() + 5 * fwhm if hi is None else hi
     x = np.arange(lo, hi + step / 2, step)
