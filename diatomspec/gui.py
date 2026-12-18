@@ -2473,6 +2473,9 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ work state (session)
     def session_state(self, base) -> dict:
         """Everything needed to continue the work; paths absolute and relative to base."""
+        # Resolve base too: on macOS /var -> /private/var, so an unresolved base
+        # makes os.path.relpath invent ../../../../private/... relatives.
+        base = str(pathlib.Path(base).resolve())
         def ref(path):
             if not path:
                 return None

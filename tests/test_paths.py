@@ -1,6 +1,8 @@
 """Package data path resolution (source tree and frozen-bundle layout)."""
+import os
 import pathlib
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -32,6 +34,25 @@ class TestPaths(unittest.TestCase):
                 # When MEIPASS contains diatomspec/, that directory is used.
                 self.assertEqual(paths.package_dir().resolve(),
                                  pathlib.Path(paths.__file__).resolve().parent)
+
+    def test_relpath_resolves_symlink_base(self):
+        """Same contract as gui.session_state: resolve base before relpath (macOS /var)."""
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            real = d / "real"
+            real.mkdir()
+            (real / "data").mkdir()
+            (real / "data" / "plasma.csv").write_text("1,2\n", encoding="utf-8")
+            link = d / "link"
+            link.symlink_to(real)
+            resolved_file = str((link / "data" / "plasma.csv").resolve())
+            # Unresolved symlink base must still yield a short relative path.
+            rel = os.path.relpath(resolved_file, str(link.resolve()))
+            self.assertEqual(rel, str(pathlib.Path("data") / "plasma.csv"))
+            # Without resolving base, relpath can escape through the real path.
+            bad = os.path.relpath(resolved_file, str(link))
+            if bad != rel:
+                self.assertTrue(bad.startswith(".." + os.sep) or "real" in bad)
 
 
 if __name__ == "__main__":

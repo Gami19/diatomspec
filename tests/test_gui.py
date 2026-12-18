@@ -316,6 +316,28 @@ class TestFileBrowser(unittest.TestCase):
 
 @unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
 class TestSessionAndSaturation(unittest.TestCase):
+    def test_relative_through_symlink(self):
+        """macOS /var -> /private/var (and other symlink bases) must still yield a short relative."""
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            real = d / "real"
+            real.mkdir()
+            (real / "data").mkdir()
+            target = real / "data" / "plasma.csv"
+            target.write_text("300,1\n", encoding="utf-8")
+            link = d / "link"
+            link.symlink_to(real)
+            win = gui.MainWindow("OH_AX")
+            try:
+                win.meas_path = str((link / "data" / "plasma.csv").resolve())
+                # Unresolved base through the symlink (same shape as tempfile on macOS).
+                rel = win.session_state(link)["measured"]["file"]["relative"]
+                self.assertEqual(rel, str(pathlib.Path("data") / "plasma.csv"))
+            finally:
+                win.dir_watch.removePaths(win.dir_watch.directories())
+                win.close()
+
     def test_round_trip(self):
         app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
