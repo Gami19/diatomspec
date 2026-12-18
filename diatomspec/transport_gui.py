@@ -91,6 +91,9 @@ class TransportPanel(QtCore.QObject):
         self.worker = None
         self.checked_labels: set | None = None      # processes ticked for the plot
         self._sized = False
+        self._layout = None          # (saveState, streak docks shown) while the tab has the room
+        v = self.main.settings.value("transport_focus", True)
+        self.focus = str(v).lower() not in ("false", "0")
         self._build()
 
     # ------------------------------------------------------------ construction
@@ -251,7 +254,23 @@ class TransportPanel(QtCore.QObject):
         for c in (self.ratio_a, self.ratio_b):
             c.setMinimumContentsLength(12)
             c.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.eedf_en = W.QComboBox()
+        self.eedf_en = W.QListWidget()
+        self.eedf_en.setMaximumHeight(120)
+        self.eedf_en.setToolTip("チェックした E/N の分布を重ねて描きます．履歴で複数の結果に"
+                                "チェックしているときは，色が結果，線の種類が E/N です．")
+        self.eedf_even = W.QPushButton("均等に5つ")
+        self.eedf_none = W.QPushButton("1つだけ")
+        self.eedf_none.setToolTip("選んでいる行（なければ真ん中）だけにします")
+        self.eedf_checked: list[float] = []       # E/N (Td) ticked, kept between results
+        self.dist_kind = W.QComboBox()
+        self.dist_kind.addItem("EEDF  f(ε)（eV⁻¹）", "eedf")
+        self.dist_kind.addItem("EEPF  F(ε) = f/√ε（eV⁻³ᐟ²）", "eepf")
+        self.dist_log = W.QCheckBox("縦軸を対数に")
+        self.dist_log.setChecked(True)
+        self.dist_log.setToolTip("外すと線形の縦軸です（論文によくある EEDF の図の形）．横軸は，"
+                                 "分布が最大値の 1/1000 になるところまでにします．")
+        self.dist_kind.setToolTip("EEDF f(ε) は ∫f dε = 1 に規格化した分布です．EEPF F(ε) = f(ε)/√ε "
+                                  "は，縦軸を対数にすると Maxwell 分布が直線になり，傾きが電子温度を表します．")
         self.crit = W.QLabel()
         self.crit.setWordWrap(True)
         self.notes = W.QLabel()
@@ -261,8 +280,8 @@ class TransportPanel(QtCore.QObject):
         self.save_menu = W.QMenu(self.save_btn)
         self.save_btn.setMenu(self.save_menu)
         self.save_all = W.QPushButton("量ごとの CSV をフォルダにまとめて保存…")
-        self.save_all.setToolTip("選んだ結果の，輸送係数ごと，速度係数（全過程），EEDF（全 E/N）を，"
-                                 "それぞれ別のファイルにして1つのフォルダに保存します．")
+        self.save_all.setToolTip("選んだ結果の，輸送係数ごと，速度係数（全過程），EEDF と EEPF（全 E/N）を，"
+                                 "それぞれ別のファイルにして1つのフォルダに保存します（EEPF も）．")
         for b in (self.save_btn, self.save_all, self.hist_save):
             b.setEnabled(False)
         g3 = W.QGroupBox("結果と履歴")
@@ -285,7 +304,15 @@ class TransportPanel(QtCore.QObject):
         f.addRow(self.ratio_on)
         f.addRow("分子", self.ratio_a)
         f.addRow("分母", self.ratio_b)
-        f.addRow("EEDF の E/N", self.eedf_en)
+        h = W.QHBoxLayout()
+        h.addWidget(self.dist_kind, 1)
+        h.addWidget(self.dist_log)
+        f.addRow("分布のグラフ", h)
+        f.addRow("分布の E/N", self.eedf_en)
+        h = W.QHBoxLayout()
+        h.addWidget(self.eedf_even)
+        h.addWidget(self.eedf_none)
+        f.addRow(h)
         f.addRow(self.notes)
         f.addRow(self.save_btn)
         f.addRow(self.save_all)
@@ -316,7 +343,7 @@ class TransportPanel(QtCore.QObject):
         for p in (self.q_plot, self.k_plot):
             p.setLabel("bottom", "E/N (Td)")
         self.f_plot.setLabel("bottom", "電子エネルギー (eV)")
-        self.f_plot.setLabel("left", "EEDF (eV⁻³ᐟ²)")
+        self.f_plot.setLabel("left", transport.DIST_KINDS["eedf"][1])
         self.x_plot.setLabel("bottom", "電子エネルギー (eV)")
         self.x_plot.setLabel("left", "断面積 (m²)")
         self.legends = {}
@@ -366,7 +393,11 @@ class TransportPanel(QtCore.QObject):
         self.ratio_on.toggled.connect(lambda *_: self.draw_rates())
         self.ratio_a.currentIndexChanged.connect(lambda *_: self.draw_rates())
         self.ratio_b.currentIndexChanged.connect(lambda *_: self.draw_rates())
-        self.eedf_en.currentIndexChanged.connect(self.draw_eedf)
+        self.eedf_en.itemChanged.connect(self.on_eedf_item)
+        self.eedf_even.clicked.connect(lambda *_: self.check_eedf("even"))
+        self.eedf_none.clicked.connect(lambda *_: self.check_eedf("one"))
+        self.dist_kind.currentIndexChanged.connect(self.draw_eedf)
+        self.dist_log.toggled.connect(self.draw_eedf)
         self.save_all.clicked.connect(self.save_folder)
         self.on_sweep_kind()
         self.on_xs_mode()
@@ -374,9 +405,19 @@ class TransportPanel(QtCore.QObject):
         self.apply_theme()
 
     def attach(self):
-        """Add the tab to the settings panel and follow tab changes."""
+        """Add the tab to the settings panel, follow tab changes, and add the switch of
+        the layout to the 表示 menu."""
         self.main.tabs.addTab(self.settings_tab, self.TAB)
         self.main.tabs.currentChanged.connect(self.on_tab)
+        menu = next((a.menu() for a in self.main.menuBar().actions()
+                     if a.menu() is not None and a.text().startswith("表示")), None)
+        if menu is not None:
+            self.act_focus = menu.addAction("電子輸送タブでは結果のグラフを広げる")
+            self.act_focus.setCheckable(True)
+            self.act_focus.setChecked(self.focus)
+            self.act_focus.setToolTip("「電子輸送」タブを選んでいる間は，真ん中のスペクトル画面と"
+                                      "ストリーク像を隠して，電子輸送の結果を広げます．")
+            self.act_focus.toggled.connect(lambda on: self.set_focus(on))
 
     def apply_theme(self):
         c = getattr(self.main, "colors", None)
@@ -400,7 +441,76 @@ class TransportPanel(QtCore.QObject):
     # ------------------------------------------------------------ dock
     def on_tab(self, i):
         if self.main.tabs.widget(i) is self.settings_tab:
-            self.show_dock()
+            if self.focus:
+                self.enter_focus()
+            else:
+                self.show_dock()
+        else:
+            self.leave_focus()
+
+    # The 電子輸送 tab does not use the spectrum in the middle: while it is chosen, the
+    # spectrum (and the streak docks) are hidden and the results take the room; on
+    # leaving the tab the earlier arrangement comes back.
+    def set_focus(self, on, remember=True):
+        self.focus = bool(on)
+        if remember:
+            self.main.settings.setValue("transport_focus", self.focus)
+        here = self.main.tabs.currentWidget() is self.settings_tab
+        if self.focus and here:
+            self.enter_focus()
+        elif not self.focus:
+            self.leave_focus()
+            if here:
+                self.show_dock()
+
+    @property
+    def focused(self) -> bool:
+        return self._layout is not None
+
+    def _streak_docks(self):
+        sw = getattr(self.main, "streak_win", None)
+        return [d for d in (getattr(sw, "image_dock", None), getattr(sw, "side_dock", None))
+                if d is not None]
+
+    def enter_focus(self):
+        if self._layout is not None:
+            return
+        m = self.main
+        shown = [d for d in self._streak_docks() if d.isVisible()]
+        self._layout = (m.saveState(), shown)
+        self._left = [(d, d.width()) for d in m.findChildren(QtWidgets.QDockWidget)
+                      if d.isVisible() and not d.isFloating() and d is not self.dock
+                      and m.dockWidgetArea(d) == Qt.DockWidgetArea.LeftDockWidgetArea]
+        for d in shown:
+            d.hide()
+        m.centralWidget().hide()
+        if self.dock.isFloating():
+            self.dock.setFloating(False)
+        self.dock.show()
+        self.dock.raise_()
+        self._sized = True
+        QtCore.QTimer.singleShot(0, self._fill)
+
+    def _fill(self):
+        """The results take all the width the settings panel leaves."""
+        if self._layout is None:
+            return
+        m = self.main
+        docks = [d for d, _ in self._left] + [self.dock]
+        widths = [w for _, w in self._left]
+        widths.append(max(380, m.width() - sum(widths)))
+        m.resizeDocks(docks, widths, Qt.Orientation.Horizontal)
+
+    def leave_focus(self):
+        if self._layout is None:
+            return
+        state, shown = self._layout
+        self._layout = None
+        m = self.main
+        m.centralWidget().show()
+        m.restoreState(state)
+        for d in shown:
+            d.show()
 
     def show_dock(self):
         sd = getattr(getattr(self.main, "streak_win", None), "side_dock", None)
@@ -906,14 +1016,19 @@ class TransportPanel(QtCore.QObject):
                     if i >= 0:
                         box.setCurrentIndex(i)
         with QtCore.QSignalBlocker(self.eedf_en):
-            keep = self.eedf_en.currentData()
             self.eedf_en.clear()
             if has and len(res.en):
-                for en in res.en:
-                    self.eedf_en.addItem(f"{en:.4g} Td", float(en))
-                j = (int(np.argmin(np.abs(np.log(np.asarray(res.en) / keep)))) if keep
-                     else len(res.en) // 2)
-                self.eedf_en.setCurrentIndex(j)
+                en = np.asarray(res.en, float)
+                want = {int(np.argmin(np.abs(np.log(en / k)))) for k in self.eedf_checked}
+                if not want:
+                    want = {len(en) // 2}
+                for i, x in enumerate(en):
+                    it = QtWidgets.QListWidgetItem(f"{x:.4g} Td")
+                    it.setData(Qt.ItemDataRole.UserRole, float(x))
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(Qt.CheckState.Checked if i in want else Qt.CheckState.Unchecked)
+                    self.eedf_en.addItem(it)
+                self.eedf_checked = self.checked_en()
         if has:
             c = res.critical_en()
             mix = "，".join(f"{k} {v:.3g}" for k, v in res.mixture.items())
@@ -1066,10 +1181,50 @@ class TransportPanel(QtCore.QObject):
                     p.plot(x, y, name=name, pen=pg.mkPen(colour, width=1.5, style=style))
             p.setLabel("left", "速度係数 (m³/s)")
             if many and chosen:
-                p.setTitle("色は結果（下の EEDF と同じ），線の種類は過程", color=self.main.colors["faint"],
+                p.setTitle("色は結果（下の分布と同じ），線の種類は過程", color=self.main.colors["faint"],
                            size="8pt")
         _set_log_x(p, allx, log_x)
         p.enableAutoRange()
+
+    def checked_en(self) -> list[float]:
+        """E/N (Td) ticked in the list of the distribution plot."""
+        w = self.eedf_en
+        return [w.item(i).data(Qt.ItemDataRole.UserRole) for i in range(w.count())
+                if w.item(i).checkState() == Qt.CheckState.Checked]
+
+    def checked_en_indices(self) -> list[int]:
+        w = self.eedf_en
+        return [i for i in range(w.count()) if w.item(i).checkState() == Qt.CheckState.Checked]
+
+    def on_eedf_item(self, *_):
+        self.eedf_checked = self.checked_en()
+        self.draw_eedf()
+
+    def check_eedf(self, how):
+        """Tick five E/N spread evenly ("even"), or only the chosen row ("one")."""
+        w = self.eedf_en
+        n = w.count()
+        if not n:
+            return
+        if how == "even":
+            keep = set(np.unique(np.round(np.linspace(0, n - 1, min(5, n))).astype(int)))
+        else:
+            r = w.currentRow()
+            keep = {r if r >= 0 else n // 2}
+        with QtCore.QSignalBlocker(w):
+            for i in range(n):
+                w.item(i).setCheckState(Qt.CheckState.Checked if i in keep else Qt.CheckState.Unchecked)
+        self.on_eedf_item()
+
+    def _en_pen(self, k, n):
+        """Pen of the k-th of n E/N (one result): the usual colours, then the same
+        colours dashed (up to 14), or a gradient from low to high E/N when there are
+        more of them."""
+        if n <= 14:
+            return pg.mkPen(self._colour(k % 7), width=1.5,
+                            style=Qt.PenStyle.SolidLine if k < 7 else Qt.PenStyle.DashLine)
+        return pg.mkPen(pg.colormap.get("viridis").map(0.3 + 0.7 * k / (n - 1), mode="qcolor"),
+                        width=1.5)
 
     def draw_eedf(self, *_):
         p = self.f_plot
@@ -1077,23 +1232,60 @@ class TransportPanel(QtCore.QObject):
         if not hasattr(self, "hist"):
             return
         runs = self.checked_results()
-        en0 = self.eedf_en.currentData()
-        if not runs or en0 is None:
+        ens = self.checked_en()
+        if not runs or not ens:
             return
-        p.setLogMode(x=False, y=True)
+        kind = self.dist_kind.currentData()
+        p.setLabel("left", transport.DIST_KINDS[kind][1])
+        log_y = self.dist_log.isChecked()
+        p.setLogMode(x=False, y=log_y)
+        many = len(runs) > 1
+        e_hi = 0.0
+        full_names = len(runs) * len(ens) <= 8
         for n, r in enumerate(runs):
             if not len(r.en):
                 continue
-            i = int(np.argmin(np.abs(np.log(np.asarray(r.en) / en0))))
-            if i >= len(r.eedf):
-                continue
-            e, f = _positive(*r.eedf[i])
-            if len(f):
-                m = f > f.max() * 1e-12
-                e, f = e[m], f[m]
-            name = f"{r.label}（{r.en[i]:.3g} Td，平均 {r.mean_energy[i]:.3g} eV）"
-            p.plot(e, f, pen=pg.mkPen(self._colour(n), width=1.5), name=name)
+            for k, en0 in enumerate(ens):
+                i = int(np.argmin(np.abs(np.log(np.asarray(r.en) / en0))))
+                if i >= len(r.eedf) or not len(r.eedf[i][0]):
+                    continue
+                e, F = r.eedf[i]
+                if log_y:
+                    e, f = _positive(e, transport.distribution(e, F, kind))
+                    if len(f):
+                        m = f > f.max() * 1e-12
+                        e, f = e[m], f[m]
+                else:
+                    e = np.asarray(e, float)
+                    f = transport.distribution(e, F, kind)
+                    m = np.isfinite(f)
+                    e, f = e[m], f[m]
+                    if len(f):
+                        big = np.flatnonzero(f > f.max() * 1e-3)
+                        e_hi = max(e_hi, e[big[-1]] if len(big) else e[-1])
+                here = f"{r.en[i]:.3g} Td，平均 {r.mean_energy[i]:.3g} eV"
+                if many:
+                    pen = pg.mkPen(self._colour(n), width=1.5, style=STYLES[k % len(STYLES)])
+                    name = (f"{r.label}（{here}）" if full_names else
+                            (r.label if k == 0 else None))
+                else:
+                    pen = self._en_pen(k, len(ens))
+                    name = here if len(ens) <= 14 else None
+                p.plot(e, f, pen=pen, name=name)
+        if many and not full_names and len(ens) > 1:
+            styles = ["実線", "破線", "点線", "一点鎖線", "二点鎖線"]
+            p.setTitle("色は結果，線の種類は E/N（" + "，".join(
+                f"{styles[k % 5]} {x:.3g} Td" for k, x in enumerate(ens[:5]))
+                + ("…" if len(ens) > 5 else "") + "）", color=self.main.colors["faint"], size="8pt")
+        elif not many and len(ens) > 14:
+            p.setTitle(f"{len(ens)} 点の E/N（色が明るいほど高い E/N：{ens[0]:.4g}～{ens[-1]:.4g} Td）",
+                       color=self.main.colors["faint"], size="8pt")
         p.enableAutoRange()
+        if not log_y and e_hi > 0:
+            p.setXRange(0, e_hi, padding=0.02)
+            p.setYRange(0, max((it.yData.max() for it in p.listDataItems()
+                                if it.yData is not None and len(it.yData)), default=1),
+                        padding=0.05)
 
     # ------------------------------------------------------------ save
     def build_save_menu(self):
@@ -1125,9 +1317,14 @@ class TransportPanel(QtCore.QObject):
             lambda p: transport.save_ratio_csv(self.result, p, self.ratio_a.currentIndex(),
                                                self.ratio_b.currentIndex()))
         m.addSeparator()
-        add(m, "EEDF：選んだ E/N", "eedf_selected.csv",
-            lambda p: transport.save_eedf_csv(self.result, p, [self._eedf_index()]))
-        add(m, "EEDF：全 E/N", "eedf.csv", lambda p: transport.save_eedf_csv(self.result, p))
+        add(m, "EEDF：チェックした E/N", "eedf_selected.csv",
+            lambda p: transport.save_eedf_csv(self.result, p, self.checked_en_indices(), kind="eedf"))
+        add(m, "EEPF：チェックした E/N", "eepf_selected.csv",
+            lambda p: transport.save_eedf_csv(self.result, p, self.checked_en_indices(), kind="eepf"))
+        add(m, "EEDF：全 E/N", "eedf.csv",
+            lambda p: transport.save_eedf_csv(self.result, p, kind="eedf"))
+        add(m, "EEPF：全 E/N", "eepf.csv",
+            lambda p: transport.save_eedf_csv(self.result, p, kind="eepf"))
         m.addSeparator()
         add(m, "全部を1つの表に（輸送係数と全過程の速度係数）", "transport.csv",
             lambda p: transport.save_csv(self.result, p))
@@ -1138,10 +1335,6 @@ class TransportPanel(QtCore.QObject):
                 lambda p, k=key: transport.save_compare_csv(self.checked_results(), p, k))
         add(m, "履歴のまとめ（条件，臨界 E/N，固定した E/N での値）", "summary.csv",
             lambda p: transport.save_summary_csv(self.checked_results(), p, self.x_en.value()))
-
-    def _eedf_index(self):
-        res, en0 = self.result, self.eedf_en.currentData()
-        return int(np.argmin(np.abs(np.log(np.asarray(res.en) / en0))))
 
     def checked_processes(self):
         return [i for i in range(self.procs.count())

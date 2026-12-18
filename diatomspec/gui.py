@@ -743,6 +743,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.setCurrentIndex(1)            # start on the calculation
         self.tabs.setMinimumWidth(360)
         dock = W.QDockWidget("設定")
+        dock.setObjectName("settings")            # for saveState / restoreState
         dock.setFeatures(W.QDockWidget.DockWidgetFeature.DockWidgetMovable)
         dock.setWidget(self.tabs)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)

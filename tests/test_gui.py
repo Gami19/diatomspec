@@ -728,9 +728,36 @@ class TestTransportTab(unittest.TestCase):
             curves = lambda plot: len(plot.listDataItems())
             try:
                 win.show()
+                tp.set_focus(True, remember=False)    # not the user's setting
                 self.assertTrue(tp.dock.isHidden())
                 win.tabs.setCurrentWidget(tp.settings_tab)
                 self.assertFalse(tp.dock.isHidden())
+                # the tab takes the room of the spectrum, and gives it back
+                self.assertTrue(tp.focused)
+                self.assertFalse(win.centralWidget().isVisible())
+                win.tabs.setCurrentIndex(1)
+                self.assertFalse(tp.focused)
+                self.assertTrue(win.centralWidget().isVisible())
+                self.assertTrue(tp.dock.isHidden())    # as it was before
+                sw = win.streak_win                    # streak docks hidden, then back
+                sw.show()
+                app.processEvents()
+                self.assertTrue(sw.image_dock.isVisible())
+                win.tabs.setCurrentWidget(tp.settings_tab)
+                self.assertFalse(sw.image_dock.isVisible())
+                self.assertFalse(sw.side_dock.isVisible())
+                win.tabs.setCurrentIndex(1)
+                self.assertTrue(sw.image_dock.isVisible())
+                self.assertTrue(sw.side_dock.isVisible())
+                sw.hide()
+                tp.set_focus(False, remember=False)
+                win.tabs.setCurrentWidget(tp.settings_tab)
+                self.assertFalse(tp.focused)
+                self.assertTrue(win.centralWidget().isVisible())
+                self.assertFalse(tp.dock.isHidden())
+                tp.set_focus(True, remember=False)    # switched on while on the tab
+                self.assertTrue(tp.focused)
+                self.assertFalse(win.centralWidget().isVisible())
                 tp.run()                                  # no cross sections yet
                 self.assertEqual(len(errors), 1)
                 # one file per gas, combined
@@ -791,6 +818,37 @@ class TestTransportTab(unittest.TestCase):
                 self.assertEqual(curves(tp.k_plot), 1)
                 tp.ratio_on.setChecked(False)
                 self.assertEqual(curves(tp.f_plot), 1)
+                # EEDF f and EEPF F = f / sqrt(energy)
+                self.assertEqual(tp.dist_kind.currentData(), "eedf")
+                it = tp.f_plot.listDataItems()[0]
+                xf, yf = it.xData, it.yData
+                tp.dist_kind.setCurrentIndex(tp.dist_kind.findData("eepf"))
+                self.assertIn("EEPF", tp.f_plot.getAxis("left").labelText)
+                it = tp.f_plot.listDataItems()[0]
+                xp, yp = it.xData, it.yData
+                k = len(xf) // 2
+                j = int(np.argmin(np.abs(xp - xf[k])))
+                self.assertAlmostEqual(yf[k] / yp[j], np.sqrt(xf[k]), delta=1e-6 * np.sqrt(xf[k]))
+                tp.dist_kind.setCurrentIndex(tp.dist_kind.findData("eedf"))
+                self.assertIn("EEDF", tp.f_plot.getAxis("left").labelText)
+                # several E/N at once
+                self.assertEqual(len(tp.checked_en()), 1)
+                tp.check_eedf("even")
+                self.assertEqual(len(tp.checked_en()), 5)
+                self.assertEqual(curves(tp.f_plot), 5)
+                tp.eedf_en.item(0).setCheckState(Q.Unchecked)
+                self.assertEqual(curves(tp.f_plot), 4)
+                tp.dist_log.setChecked(False)          # linear axis, from 0 eV
+                self.assertFalse(tp.f_plot.plotItem.ctrl.logYCheck.isChecked())
+                self.assertEqual(curves(tp.f_plot), 4)
+                (x0, x1), (y0, y1) = tp.f_plot.viewRange()
+                self.assertLess(abs(x0), 0.05 * x1)
+                self.assertLess(abs(y0), 0.1 * y1)
+                tp.dist_log.setChecked(True)
+                tp.eedf_en.setCurrentRow(2)
+                tp.check_eedf("one")
+                self.assertEqual(tp.checked_en_indices(), [2])
+                self.assertEqual(curves(tp.f_plot), 1)
                 # a sweep of the fraction of Y: three more results, drawn together
                 tp.set_sweep("fraction", 0, 20, 3, species="Y")
                 self.assertIn("3 通り", tp.sw_note.text())
@@ -807,6 +865,22 @@ class TestTransportTab(unittest.TestCase):
                 tp.quantity.setCurrentIndex(tp.quantity.findData("mean_energy"))
                 self.assertEqual(curves(tp.q_plot), 3)
                 self.assertEqual(curves(tp.f_plot), 3)
+                tp.check_eedf("even")                  # 3 results x 5 E/N
+                self.assertEqual(curves(tp.f_plot), 15)
+                self.assertIn("線の種類は E/N", tp.f_plot.plotItem.titleLabel.text)
+                p2 = pathlib.Path(d) / "eedf_sel.csv"
+                ask = QtWidgets.QFileDialog.getSaveFileName
+                QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(p2), ""))
+                try:
+                    next(a for a in tp.save_menu.actions()
+                         if a.text() == "EEPF：チェックした E/N").trigger()
+                finally:
+                    QtWidgets.QFileDialog.getSaveFileName = ask
+                with open(p2, encoding="utf-8-sig") as fp:
+                    head = fp.read().splitlines()[1].split(",")
+                self.assertEqual(len(head), 2 * 5)
+                self.assertIn("EEPF", head[1])
+                tp.check_eedf("one")
                 tp.hist.item(0).setCheckState(Q.Checked)
                 self.assertEqual(curves(tp.q_plot), 4)
                 # renaming a result
@@ -815,7 +889,8 @@ class TestTransportTab(unittest.TestCase):
                 # save menu
                 texts = [a.text() for a in tp.save_menu.actions()]
                 self.assertIn("速度係数：チェックした過程", texts)
-                self.assertIn("EEDF：選んだ E/N", texts)
+                self.assertIn("EEDF：チェックした E/N", texts)
+                self.assertIn("EEPF：全 E/N", texts)
                 sub = tp.save_menu.actions()[0].menu()
                 self.assertEqual(len(sub.actions()), 8 + 2)    # 8 quantities, separator, table
                 p = pathlib.Path(d) / "sel.csv"
@@ -836,7 +911,7 @@ class TestTransportTab(unittest.TestCase):
                 finally:
                     QtWidgets.QFileDialog.getSaveFileName = ask
                 files = tp.save_folder(folder=str(pathlib.Path(d) / "all"))
-                self.assertEqual(len(files), 11)
+                self.assertEqual(len(files), 12)
                 # history: save, clear, read again
                 h = tp.save_history(path=str(pathlib.Path(d) / "h.json"))
                 tp.clear_history()

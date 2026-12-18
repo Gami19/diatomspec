@@ -109,7 +109,7 @@ class TransportResult:
     rates: np.ndarray                  # (n, n_collisions), m^3/s per target molecule
     alpha_n: np.ndarray
     eta_n: np.ndarray
-    eedf: list = field(default_factory=list)       # [(energy eV, F eV^-3/2)] per E/N
+    eedf: list = field(default_factory=list)       # [(energy eV, EEPF F eV^-3/2)] per E/N
     iterations: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     source: str = ""
@@ -536,12 +536,30 @@ def save_rates_csv(res: TransportResult, path, indices=None) -> pathlib.Path:
     return path
 
 
-def save_eedf_csv(res: TransportResult, path, indices=None) -> pathlib.Path:
-    """EEDFs, normalised so that the integral of F sqrt(e) de is 1.
+DIST_KINDS = {"eedf": ("EEDF f (eV^-1)", "EEDF f(ε) (eV⁻¹)"),
+              "eepf": ("EEPF F (eV^-3/2)", "EEPF F(ε) (eV⁻³ᐟ²)")}
 
-    One E/N: columns energy (eV), F (eV^-3/2) and F sqrt(e) (eV^-1).  Several (indices
-    into res.en; all when None): a pair of columns, energy and F, for each E/N, since the
-    energy grid differs from one E/N to the next."""
+
+def distribution(e, F, kind="eedf"):
+    """The distribution of one E/N as kind: "eepf" is F (eV^-3/2) as BOLOS gives it,
+    normalised so that the integral of F sqrt(e) de is 1; "eedf" is f = F sqrt(e)
+    (eV^-1), whose integral is 1."""
+    e, F = np.asarray(e, float), np.asarray(F, float)
+    if kind == "eepf":
+        return F
+    if kind == "eedf":
+        return F * np.sqrt(np.clip(e, 0.0, None))
+    raise ValueError(f"分布の種類が分かりません：{kind}")
+
+
+def save_eedf_csv(res: TransportResult, path, indices=None, kind="eedf") -> pathlib.Path:
+    """Electron energy distributions.
+
+    EEPF F (eV^-3/2) is normalised so that the integral of F sqrt(e) de is 1; the EEDF
+    f = F sqrt(e) (eV^-1) then has integral 1.  One E/N (indices into res.en): columns
+    energy, EEDF and EEPF.  Several (all when None): a pair of columns, energy and the
+    distribution of kind ("eedf" or "eepf"), for each E/N, since the energy grid
+    differs from one E/N to the next."""
     path = pathlib.Path(path)
     idx = [i for i in (range(len(res.en)) if indices is None else indices)
            if i < len(res.eedf) and len(res.eedf[i][0])]
@@ -549,25 +567,29 @@ def save_eedf_csv(res: TransportResult, path, indices=None) -> pathlib.Path:
         raise ValueError("書き出す EEDF がありません")
     with _open(path) as fp:
         w = csv.writer(fp)
-        w.writerow(_header(res, "EEDF, integral of F sqrt(e) de = 1"))
         if len(idx) == 1:
+            w.writerow(_header(res, "EEDF f = F*sqrt(energy) (integral 1) and EEPF F"))
             i = idx[0]
-            e, f = res.eedf[i]
+            e, F = res.eedf[i]
             w.writerow([f"E/N = {res.en[i]:.6g} Td", f"mean energy = {res.mean_energy[i]:.6g} eV"])
-            w.writerow(["energy (eV)", "EEDF F (eV^-3/2)", "F*sqrt(energy) (eV^-1)"])
-            for a, b in zip(e, f):
-                w.writerow([f"{a:.6g}", f"{b:.6e}", f"{b * np.sqrt(max(a, 0.0)):.6e}"])
+            w.writerow(["energy (eV)", "EEDF f (eV^-1)", "EEPF F (eV^-3/2)"])
+            for a, b, c in zip(e, distribution(e, F, "eedf"), F):
+                w.writerow([f"{a:.6g}", f"{b:.6e}", f"{c:.6e}"])
         else:
+            col = DIST_KINDS[kind][0]
+            w.writerow(_header(res, f"{col}" + ("; integral 1" if kind == "eedf" else
+                                                "; integral of F sqrt(e) de = 1")))
             head = []
             for i in idx:
-                head += [f"energy (eV) @ {res.en[i]:.6g} Td", f"EEDF (eV^-3/2) @ {res.en[i]:.6g} Td"]
+                head += [f"energy (eV) @ {res.en[i]:.6g} Td", f"{col} @ {res.en[i]:.6g} Td"]
             w.writerow(head)
+            dist = {i: distribution(*res.eedf[i], kind) for i in idx}
             n = max(len(res.eedf[i][0]) for i in idx)
             for k in range(n):
                 row = []
                 for i in idx:
-                    e, f = res.eedf[i]
-                    row += [f"{e[k]:.6g}", f"{f[k]:.6e}"] if k < len(e) else ["", ""]
+                    e = res.eedf[i][0]
+                    row += [f"{e[k]:.6g}", f"{dist[i][k]:.6e}"] if k < len(e) else ["", ""]
                 w.writerow(row)
     return path
 
@@ -596,14 +618,15 @@ SPLIT_FILES = {"mean_energy": "mean_energy.csv", "mobility_n": "mobility.csv",
 
 def save_split(res: TransportResult, folder, prefix="") -> list[pathlib.Path]:
     """Every item in its own CSV in folder: one file per transport coefficient, the
-    rate coefficients, the EEDFs and the table of all transport coefficients."""
+    rate coefficients, the EEDFs and EEPFs and the table of all transport coefficients."""
     folder = pathlib.Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     out = [save_quantities_csv(res, folder / f"{prefix}{name}", [key])
            for key, name in SPLIT_FILES.items()]
     out.append(save_quantities_csv(res, folder / f"{prefix}transport_coefficients.csv"))
     out.append(save_rates_csv(res, folder / f"{prefix}rate_coefficients.csv"))
-    out.append(save_eedf_csv(res, folder / f"{prefix}eedf.csv"))
+    out.append(save_eedf_csv(res, folder / f"{prefix}eedf.csv", kind="eedf"))
+    out.append(save_eedf_csv(res, folder / f"{prefix}eepf.csv", kind="eepf"))
     return out
 
 
@@ -629,7 +652,8 @@ def main(argv=None):
     ap.add_argument("--out", default="transport.csv",
                     help="結果の CSV（条件を変えるときは，条件ごとに名前の後ろへ番号を付け，"
                          "まとめの _summary.csv も書く）")
-    ap.add_argument("--eedf", help="EEDF の CSV も書き出す")
+    ap.add_argument("--eedf", help="EEDF f（eV⁻¹，積分 1）の CSV も書き出す")
+    ap.add_argument("--eepf", help="EEPF F = f/√ε（eV⁻³ᐟ²）の CSV も書き出す")
     ap.add_argument("--split", metavar="DIR",
                     help="量ごとの CSV（輸送係数ごと，速度係数，EEDF）をこのフォルダに書き出す")
     a = ap.parse_args(argv)
@@ -676,6 +700,10 @@ def main(argv=None):
             e = pathlib.Path(a.eedf)
             print("書き出し：", save_eedf_csv(res, e if len(results) == 1 else
                                          e.with_name(f"{e.stem}_{k + 1:02d}{e.suffix}")))
+        if a.eepf:
+            e = pathlib.Path(a.eepf)
+            print("書き出し：", save_eedf_csv(res, e if len(results) == 1 else
+                                         e.with_name(f"{e.stem}_{k + 1:02d}{e.suffix}"), kind="eepf"))
         if a.split:
             d = pathlib.Path(a.split) if len(results) == 1 else pathlib.Path(a.split) / f"{k + 1:02d}"
             for f in save_split(res, d):

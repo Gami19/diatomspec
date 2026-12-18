@@ -95,12 +95,25 @@ class TestTransport(unittest.TestCase):
         rows = read(transport.save_ratio_csv(res, d / "r.csv", 2, 1))
         self.assertAlmostEqual(float(rows[2][3]), res.rates[0, 2] / res.rates[0, 1], delta=1e-6 * float(rows[2][3]))
         rows = read(transport.save_eedf_csv(res, d / "f1.csv", [1]))
-        self.assertEqual(len(rows[2]), 3)
+        self.assertEqual(rows[2], ["energy (eV)", "EEDF f (eV^-1)", "EEPF F (eV^-3/2)"])
         self.assertEqual(len(rows) - 3, len(res.eedf[1][0]))
+        e, F = res.eedf[1]
+        f = transport.distribution(e, F, "eedf")
+        self.assertAlmostEqual(np.trapezoid(f, e), 1.0, delta=0.02)     # EEDF: integral 1
+        k = len(e) // 2
+        self.assertAlmostEqual(float(rows[3 + k][1]) / float(rows[3 + k][2]), math.sqrt(e[k]),
+                               delta=1e-4 * math.sqrt(e[k]))
         rows = read(transport.save_eedf_csv(res, d / "f.csv"))
         self.assertEqual(len(rows[1]), 2 * n)
+        self.assertTrue(rows[1][1].startswith("EEDF f (eV^-1)"))
+        rows = read(transport.save_eedf_csv(res, d / "p.csv", kind="eepf"))
+        self.assertTrue(rows[1][1].startswith("EEPF F (eV^-3/2)"))
+        self.assertAlmostEqual(float(rows[2 + k][1]), res.eedf[0][1][k], delta=1e-5 * res.eedf[0][1][k])
+        with self.assertRaises(ValueError):
+            transport.distribution(e, F, "x")
         files = transport.save_split(res, d / "split")
-        self.assertEqual(len(files), len(transport.SPLIT_FILES) + 3)
+        self.assertEqual(len(files), len(transport.SPLIT_FILES) + 4)
+        self.assertIn("eepf.csv", [f.name for f in files])
         self.assertTrue(all(f.exists() for f in files))
         with self.assertRaises(ValueError):
             transport.save_rates_csv(res, d / "none.csv", [])
