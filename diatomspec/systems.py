@@ -17,7 +17,9 @@ import copy
 import pathlib
 import tomllib
 
-DATA = pathlib.Path(__file__).resolve().parent / "data" / "systems"
+from .paths import data_dir
+
+DATA = data_dir() / "systems"
 
 
 def _path(key: str) -> pathlib.Path:

@@ -31,6 +31,7 @@ except ImportError as exc:  # pragma: no cover
 from . import __version__, systems
 from .cli import compute_rows
 from . import calibrate
+from .paths import data_dir
 from .saturation import detect_saturation, detect_saturation_image
 from .streak import is_streak_file, read_streak
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
@@ -2813,9 +2814,18 @@ def main(argv=None):
     ap.add_argument("input", nargs="?", help="TOML input file, or a saved work state (.json)")
     ap.add_argument("--system", default="N2_SPS", help="built-in band system")
     a = ap.parse_args(argv)
+    # Frozen .app / .exe often start with a non-writable cwd (e.g. "/" on macOS).
+    if getattr(sys, "frozen", False):
+        try:
+            if not os.access(os.getcwd(), os.W_OK):
+                os.chdir(pathlib.Path.home())
+        except OSError:
+            os.chdir(pathlib.Path.home())
+    # HiDPI / Retina: Qt 6 scales automatically; NSHighResolutionCapable is set
+    # in the macOS .app Info.plist by tools/build_app.sh.
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
-    icon = pathlib.Path(__file__).with_name("data") / "icon.png"
+    icon = data_dir() / "icon.png"
     if icon.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon)))
     session = a.input if a.input and a.input.lower().endswith(".json") else None
