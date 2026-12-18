@@ -95,11 +95,23 @@ def parse_ranges(text: str) -> list[tuple[float, float]]:
     return out
 
 
+FLOOR_PERCENTILE = 2      # zero of a measured curve drawn without a fit (and of previews)
+
+
+def data_floor(y):
+    """Zero of a measured spectrum taken from the data alone: the 2nd percentile."""
+    return float(np.percentile(y, FLOOR_PERCENTILE))
+
+
 def scale_to(measured, model):
-    """Least-squares a, b of measured = a*model + b; a = 0 if not positive."""
-    A = np.column_stack([model, np.ones_like(model)])
-    (a, b), *_ = np.linalg.lstsq(A, measured, rcond=None)
-    return (a, b) if a > 0 else (0.0, float(np.mean(measured)))
+    """a, b of measured = a*model + b, with b = data_floor(measured) and a by least
+    squares. The zero comes from the data, not from the model: a model that does not
+    match (too narrow lines, say) must not push the measured curve below zero.
+    a = 0 if not positive."""
+    b = data_floor(measured)
+    mm = float(model @ model)
+    a = float(model @ (measured - b)) / mm if mm > 0 else 0.0
+    return (a, b) if a > 0 else (0.0, b)
 
 
 SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv", ".dac")
@@ -626,6 +638,12 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "これは，補正したスペクトルのフィットから全部やり直します")
         self.cal_s_pick = W.QPushButton("使うバンドを選ぶ")
         self.cal_s_pick.setEnabled(False)
+        self.cal_groups = W.QListWidget()
+        self.cal_groups.setToolTip("チェックした系列（同じ v′ から出るバンドの組）だけで感度を求めます．"
+                                   "外すと曲線をすぐに当て直します．もう一度「感度の補正を求める」"
+                                   "ときも，外した系列は使いません")
+        self.cal_groups.hide()
+        self.cal_groups_note = note("感度の補正を求めると，使える系列（v′=0，v′=1 …）が並びます．")
         self.cal_s_on = W.QCheckBox("補正を使う")
         self.cal_s_info = note("同じ v′ から出るバンドの強度比を，A 係数の比と比べます．"
                                "先に波長軸を補正してください．")
@@ -635,6 +653,9 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("バンドの選び方", self.cal_ssel)
         f.addRow("使わないバンド", self.cal_excl)
         f.addRow(self.cal_s_btn)
+        f.addRow(QtWidgets.QLabel("使う系列"))
+        f.addRow(self.cal_groups)
+        f.addRow(self.cal_groups_note)
         hs = W.QHBoxLayout()
         hs.addWidget(self.cal_s_pick)
         hs.addWidget(self.cal_s_redo)
@@ -656,6 +677,28 @@ class MainWindow(QtWidgets.QMainWindow):
         h = W.QHBoxLayout()
         h.addWidget(self.cal_load)
         h.addWidget(self.cal_save)
+        # ---- correction curves
+        self.curve_x = pg.PlotWidget()
+        self.curve_s = pg.PlotWidget()
+        for w, left in ((self.curve_x, "足す量 (nm)"), (self.curve_s, "相対感度")):
+            w.setFixedHeight(230)
+            w.setLabel("left", left)
+            w.showGrid(x=True, y=True, alpha=0.15)
+            w.getAxis("left").setWidth(48)
+            for side in ("left", "bottom"):
+                w.getAxis(side).enableAutoSIPrefix(False)
+            w.setMenuEnabled(False)
+        self.curve_x.setLabel("bottom", "実測の波長 (nm)")
+        self.curve_s.setLabel("bottom", "補正後の波長 (nm)")
+        self.curve_info = note("波長軸：実測の波長に足す量．感度：補正前の強度 ÷ 補正後の強度"
+                               "（有効な範囲の最大を 1）．点は校正に使ったバンド・輝線，"
+                               "白抜きは使わなかったバンド，破線は点の外側です．")
+        self.curve_x_lbl = QtWidgets.QLabel("波長軸の補正")
+        self.curve_s_lbl = QtWidgets.QLabel("感度の補正")
+        g13 = W.QGroupBox("補正カーブ")
+        v13 = W.QVBoxLayout(g13)
+        for w in (self.curve_x_lbl, self.curve_x, self.curve_s_lbl, self.curve_s, self.curve_info):
+            v13.addWidget(w)
         g12 = W.QGroupBox("校正の結果")
         f = W.QFormLayout(g12)
         f.addRow(self.cal_table)
@@ -684,7 +727,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs = W.QTabWidget()
         self.tabs.addTab(page((g1, g2, g3)), "計算")
         self.tabs.addTab(page((g4, g5, g6, g7, g8)), "実測とフィット")
-        self.tabs.addTab(page((g9, g10, g11, g12)), "校正")
+        self.tabs.addTab(page((g9, g10, g11, g12, g13)), "校正")
         self.tabs.insertTab(0, self._build_files(), "ファイル")
         self.tabs.setCurrentIndex(1)            # start on the calculation
         self.tabs.setMinimumWidth(360)
@@ -721,6 +764,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cal_table.itemChanged.connect(self.on_table_check)
         self.cal_s_redo.clicked.connect(self.redo_sensitivity)
         self.cal_s_pick.clicked.connect(lambda *_: self.show_sensitivity_table())
+        self.cal_groups.itemChanged.connect(self.on_group_check)
         self.cal_x_btn.clicked.connect(self.calibrate_axis)
         self.cal_s_btn.clicked.connect(self.calibrate_sensitivity)
         for w in (self.cal_x_on, self.cal_s_on):
@@ -858,6 +902,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.legend.setLabelTextColor(c["fore"])
         for _, label in self.legend.items:
             label.setText(label.text, color=c["fore"])
+        if hasattr(self, "curve_x"):
+            self.draw_cal_curves()
         if hasattr(self, "streak_win"):
             self.streak_win.apply_theme()
             self.streak_win.draw_series()
@@ -1374,7 +1420,7 @@ class MainWindow(QtWidgets.QMainWindow):
         model = np.interp(x, self.x, self.y)
         a, b = scale_to(y, model)
         if a <= 0:
-            self.c_meas.setData(x, (y - y.min()) / (np.ptp(y) or 1))
+            self.c_meas.setData(x, (y - b) / ((y.max() - b) or 1))
             self.meas_info.setText(f"{self.meas_label()}：計算と形が合いません（最大値で規格化）")
             return
         y = (y - b) / a
@@ -1383,7 +1429,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_resid.setData(x, r)
         self.meas_info.setText(f"{self.meas_label()}：{len(x):,} 点，残差 rms "
                                f"{100 * np.sqrt(np.mean(r ** 2)):.2f} %\n"
-                               "倍率とベースラインは最小二乗で自動調整")
+                               "ゼロはデータの下から 2 %（プレビューと同じ），倍率だけ最小二乗で自動調整")
 
     def update_table(self):
         if self.lines is None:
@@ -1802,7 +1848,8 @@ class MainWindow(QtWidgets.QMainWindow):
             x = calibrate.Calibration(
                 wavelength=self.active_calibration().wavelength).correct_x(x)
             degree = self.cal_sdeg.currentData()
-            exclude = [t.strip() for t in self.cal_excl.text().split(";") if t.strip()]
+            exclude = ([t.strip() for t in self.cal_excl.text().split(";") if t.strip()]
+                       + sorted(self.groups_off()))
             select = self.cal_ssel.currentData()
             self.run_calibration(
                 "感度の補正", lambda: calibrate.sensitivity_from_bands(
@@ -1813,6 +1860,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_sensitivity(self, p, message="感度の補正を求めました"):
         self.cal.sensitivity = p
         self.show_sensitivity_table()
+        self.show_groups()
         self.cal_s_info.setText("\n".join(
             [f"{len(p.points)} バンド，{len(p.coef) - 1} 次式，ばらつき {100 * p.rms:.0f} %"]
             + [f"注意：{n}" for n in p.notes]))
@@ -1917,8 +1965,59 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_sensitivity_check(self, item):
         if item.column() != 0 or self.cal.sensitivity is None:
             return
+        self.choose_bands(self.selected_bands(item))
+
+    def groups_off(self):
+        """Progressions the user unchecked in "使う系列" (not those the automatic choice
+        left out): they stay out when the calibration is computed again."""
+        return set(getattr(self, "_groups_off", set()))
+
+    def show_groups(self):
+        """One check per v' progression of the candidate bands."""
         p = self.cal.sensitivity
-        chosen = self.selected_bands(item)
+        C, F = QtCore.Qt.CheckState, QtCore.Qt.ItemFlag
+        with QtCore.QSignalBlocker(self.cal_groups):
+            self.cal_groups.clear()
+            groups = {}
+            for b in (p.bands if p else []):
+                groups.setdefault(b["group"], []).append(b)
+            for g, bs in groups.items():
+                can = [b for b in bs if self._band_choosable(b)]
+                used = sum(b["used"] for b in bs)
+                text = (f"{g}（{used} 本使用 / 候補 {len(can)} 本）" if can
+                        else f"{g}（使えるバンドなし）")
+                it = QtWidgets.QListWidgetItem(text)
+                it.setData(Qt.ItemDataRole.UserRole, g)
+                it.setFlags(F.ItemIsEnabled | (F.ItemIsUserCheckable if can else F.NoItemFlags))
+                it.setCheckState(C.Checked if any(b["selected"] for b in bs) else C.Unchecked)
+                self.cal_groups.addItem(it)
+        n = self.cal_groups.count()
+        if n:
+            row = self.cal_groups.sizeHintForRow(0)
+            self.cal_groups.setFixedHeight(min(n, 6) * row + 2 * self.cal_groups.frameWidth() + 4)
+        self.cal_groups.setVisible(bool(groups))
+        self.cal_groups_note.setVisible(not groups)
+
+    def on_group_check(self, item):
+        """A progression on or off: all its usable bands follow."""
+        p = self.cal.sensitivity
+        if p is None or not p.bands:
+            return
+        g = item.data(Qt.ItemDataRole.UserRole)
+        on = item.checkState() == QtCore.Qt.CheckState.Checked
+        self._groups_off = self.groups_off() - {g} if on else self.groups_off() | {g}
+        bs = [b for b in p.bands if b["group"] == g]
+        measured = [b for b in bs if b.get("ln_ratio") is not None]
+        add = measured or [b for b in bs if self._band_choosable(b)]
+        chosen = {b["name"] for b in p.bands if b["selected"] and b["group"] != g}
+        if on:
+            chosen |= {b["name"] for b in add}
+        self.choose_bands(chosen)
+
+    def choose_bands(self, chosen):
+        """New selection of bands: the curve is refit at once, or the whole calibration is
+        redone if a band without a measured ratio was added."""
+        p = self.cal.sensitivity
         bands = [dict(b, selected=b["name"] in chosen) for b in p.bands]
         if any(b["selected"] and b.get("ln_ratio") is None for b in bands):
             self.redo_sensitivity(chosen)       # weak or overlapped: fit the spectrum again
@@ -1927,6 +2026,7 @@ class MainWindow(QtWidgets.QMainWindow):
             new = calibrate.fit_response(bands, self.cal_sdeg.currentData())
         except ValueError as exc:
             self.show_sensitivity_table()          # back to the checks that worked
+            self.show_groups()
             self.error("バンドの選択", str(exc))
             return
         self.on_sensitivity(new, f"{len(new.points)} バンドで感度の曲線を当て直しました"
@@ -1959,8 +2059,110 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_calibration(self, *_):
         """The measured spectrum changed: an earlier fit no longer belongs to it."""
+        self.draw_cal_curves()
         self.sharp_btn.setChecked(False)
         self.schedule()
+
+    def draw_cal_curves(self):
+        """Correction curves of the axis and of the response, with the points behind them."""
+        self.show_groups()
+        c = self.colors
+        for w in (self.curve_x, self.curve_s):
+            w.clear()
+            w.setBackground(c["back"])
+            for side in ("left", "bottom"):
+                w.getAxis(side).setPen(c["fore"])
+                w.getAxis(side).setTextPen(c["fore"])
+        dash = QtCore.Qt.PenStyle.DashLine
+
+        def line(w, x, y, color, style=QtCore.Qt.PenStyle.SolidLine):
+            w.addItem(pg.PlotDataItem(x, y, pen=pg.mkPen(color, width=1.6, style=style)))
+
+        def span(p, data):
+            lo, hi = p.lo, p.hi
+            if data is not None and len(data):
+                lo, hi = min(lo, float(np.min(data))), max(hi, float(np.max(data)))
+            m = 0.03 * (hi - lo or 1)
+            return lo - m, hi + m
+
+        # ---- axis: nm added to the measured wavelength
+        p = self.cal.wavelength
+        self.curve_x_lbl.setText("波長軸の補正" + ("" if p else "（まだありません）"))
+        if p:
+            raw = self.measured[0] if self.measured is not None and self.axis != "wavenumber" else None
+            if raw is not None:
+                raw = np.asarray(raw, float)
+                raw = raw[(raw > 150) & (raw < 3000)]
+            lo, hi = span(p, raw)
+            inner = np.linspace(p.lo, p.hi, 300)
+            line(self.curve_x, inner, p.linear(inner), c["sim"])
+            for a, b in ((lo, p.lo), (p.hi, hi)):
+                if b > a:
+                    t = np.linspace(a, b, 50)
+                    line(self.curve_x, t, p.linear(t), c["sim"], dash)
+            pts = p.points
+            if pts:
+                xm = np.array([q.get("measured", q["reference"] - q["offset"]) for q in pts])
+                off = np.array([q["offset"] for q in pts])
+                err = np.array([q.get("error") or 0.0 for q in pts])
+                self.curve_x.addItem(pg.ErrorBarItem(x=xm, y=off, height=2 * err,
+                                                     pen=pg.mkPen(c["meas"], width=1)))
+                self.curve_x.addItem(pg.ScatterPlotItem(xm, off, size=7, brush=pg.mkBrush(c["meas"]),
+                                                        pen=pg.mkPen(c["meas"])))
+            self.curve_x.setXRange(lo, hi, padding=0)
+            self.curve_x.enableAutoRange(axis="y")
+        # ---- response, by v' progression
+        p = self.cal.sensitivity
+        self.curve_s_lbl.setText("感度の補正" + ("" if p else "（まだありません）"))
+        if p:
+            lo, hi = span(p, [b["wavelength"] for b in p.bands] if p.bands else None)
+            inner = np.linspace(p.lo, p.hi, 300)
+            line(self.curve_s, inner, np.exp(p(inner)), c["sim"])
+            for a, b in ((lo, p.lo), (p.hi, hi)):
+                if b > a:
+                    t = np.linspace(a, b, 50)
+                    line(self.curve_s, t, np.exp(p(t)), c["sim"], dash)
+            colors = c["parts"]
+            groups = list(dict.fromkeys(b["group"] for b in p.bands)) if p.bands else []
+            used = {q["name"]: q for q in p.points}
+            legend = self.curve_s.addLegend(offset=(4, 4), labelTextColor=c["fore"],
+                                            brush=pg.mkBrush(c["back"]))
+            for k, g in enumerate(groups or [None]):
+                col = colors[k % len(colors)]
+                bs = [b for b in p.bands if b["group"] == g] if g else []
+                pts = ([used[b["name"]] for b in bs if b["name"] in used] if g else p.points)
+                if pts:
+                    x = np.array([q["reference"] for q in pts])
+                    y = np.array([q["response"] for q in pts])
+                    e = np.array([q["error"] for q in pts]) * y
+                    self.curve_s.addItem(pg.ErrorBarItem(x=x, y=y, height=2 * e,
+                                                         pen=pg.mkPen(col, width=1)))
+                    sc = pg.ScatterPlotItem(x, y, size=8, brush=pg.mkBrush(col), pen=pg.mkPen(col))
+                    self.curve_s.addItem(sc)
+                    if g:
+                        legend.addItem(sc, g)
+                # bands with a ratio that were not used: where their own progression puts
+                # them (a progression left out as a whole: its mean placed on the curve)
+                rest = [b for b in bs if b["name"] not in used and b.get("ln_ratio") is not None]
+                free = [b for b in rest if b.get("residual") is None]
+                if len(free) >= 2:
+                    lam = np.array([b["wavelength"] for b in free])
+                    d = np.array([b["ln_ratio"] for b in free]) - p(lam)
+                    res = dict(zip([b["name"] for b in free], d - d.mean()))
+                else:
+                    res = {}
+                rest = [b for b in rest if b.get("residual") is not None or b["name"] in res]
+                if rest:
+                    x = np.array([b["wavelength"] for b in rest])
+                    y = np.exp(p(x) + np.array([b["residual"] if b.get("residual") is not None
+                                                else res[b["name"]] for b in rest]))
+                    hollow = pg.ScatterPlotItem(x, y, size=8, brush=pg.mkBrush(None),
+                                                pen=pg.mkPen(col, width=1.4))
+                    self.curve_s.addItem(hollow)
+                    if g and not pts:
+                        legend.addItem(hollow, g + "（使わない）")
+            self.curve_s.setXRange(lo, hi, padding=0)
+            self.curve_s.enableAutoRange(axis="y")
 
     def save_calibration(self, *_):
         if not (self.cal.fwhm or self.cal.wavelength or self.cal.sensitivity):
@@ -2240,7 +2442,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.file_info.setText(text + "（表示している範囲の外です）")
             return
         x, y = x[m], y[m]
-        base = float(np.percentile(y, 2))
+        base = data_floor(y)
         top = float(y.max()) - base or 1.0
         self.c_prev.setData(x, (y - base) / top)
         self.legend.addItem(self.c_prev, "プレビュー")
@@ -2445,6 +2647,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                    + (f"\n使った水銀線（nm）：{used}" if used else ""))
         if self.lamp is not None:
             self.show_lamp_table()
+        self.draw_cal_curves()
         # ---- fit
         q = d.get("fit", {})
         self.parts.clear()

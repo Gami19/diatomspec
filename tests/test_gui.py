@@ -574,6 +574,27 @@ class TestSensitivityBands(unittest.TestCase):
                 self.assertNotIn("N2_SPS v'=0", groups)
                 t.item(row("N2_SPS v'=0"), 0).setCheckState(C.Checked)
                 self.assertIn("N2_SPS v'=0", {p["group"] for p in win.cal.sensitivity.points})
+                # the list "使う系列": a progression off and on, remembered for a new calculation
+                L = win.cal_groups
+                self.assertFalse(L.isHidden())
+                item = {L.item(i).data(QtCore.Qt.ItemDataRole.UserRole): L.item(i)
+                        for i in range(L.count())}
+                self.assertIn("N2_SPS v'=1", item)
+                item["N2_SPS v'=1"].setCheckState(C.Unchecked)
+                self.assertNotIn("N2_SPS v'=1", {p["group"] for p in win.cal.sensitivity.points})
+                self.assertEqual(win.groups_off(), {"N2_SPS v'=1"})
+                self.assertEqual(t.item(row("N2_SPS v'=1"), 0).checkState(), C.Unchecked)
+                item = {L.item(i).data(QtCore.Qt.ItemDataRole.UserRole): L.item(i)
+                        for i in range(L.count())}
+                item["N2_SPS v'=1"].setCheckState(C.Checked)
+                self.assertIn("N2_SPS v'=1", {p["group"] for p in win.cal.sensitivity.points})
+                self.assertEqual(win.groups_off(), set())
+                self.assertIn("N2_SPS (1,3)", [p["name"] for p in win.cal.sensitivity.points])
+                t.item(row("N2_SPS (1,3)"), 0).setCheckState(C.Unchecked)
+                # correction curve with the points of each progression
+                scat = [i for i in win.curve_s.getPlotItem().items
+                        if isinstance(i, gui.pg.ScatterPlotItem)]
+                self.assertGreaterEqual(len(scat), 2)
                 # no ratio left: refused, the table keeps the last selection that worked
                 before = win.cal.sensitivity.coef
                 for g in {r[1] for r in win.sens_rows if r[0] == "group"}:
