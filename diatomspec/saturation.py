@@ -17,6 +17,12 @@ The points above `fraction` of the saturation level (default 95 %, where detecto
 often no longer linear) and one pixel on either side are marked. The test is a
 heuristic: an unsaturated spectrum can be flagged and a saturated one missed. A level
 given by the user (the full scale of the detector) replaces the automatic test.
+
+Streak camera images (detect_saturation_image) are judged on the raw pixels, not on a
+mean spectrum, where one saturated pixel is averaged away: the level comes from the
+whole image (pixels at the full scale of the converter, or several pixels clipped at the
+same maximum), and a wavelength column is left out when any pixel of the chosen time
+rows reaches `fraction` of it. Each time window is judged on its own rows.
 """
 from __future__ import annotations
 
@@ -25,7 +31,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 HOW = {"adc": "A/D 変換の上限", "ceiling": "複数のピークが同じ高さで頭打ち",
-       "flat": "頂点が平ら", "given": "指定したレベル"}
+       "flat": "頂点が平ら", "given": "指定したレベル",
+       "clipped": "複数の画素が同じ最大値で頭打ち"}
+ADC_BITS = (12, 14, 15, 16, 18, 20)
 
 
 @dataclass
@@ -34,6 +42,9 @@ class Saturation:
     mask: np.ndarray                 # points not to use
     how: str                         # key of HOW
     peaks: list = field(default_factory=list)       # x of the saturated maxima
+    image: bool = False              # judged on the pixels of a streak image
+    fraction: float = 0.95
+    grow: int = 1
 
     @property
     def count(self) -> int:
@@ -41,8 +52,13 @@ class Saturation:
 
     def describe(self, unit: str = "nm") -> str:
         where = "，".join(f"{p:.2f}" for p in self.peaks[:6]) + ("…" if len(self.peaks) > 6 else "")
-        return (f"飽和の疑い（{HOW[self.how]}，{self.level:,.0f} カウント）："
+        what = "画像の画素で判定，" if self.image else ""
+        return (f"飽和の疑い（{what}{HOW[self.how]}，{self.level:,.0f} カウント）："
                 f"{where} {unit} 付近の {self.count} 点を使いません")
+
+    def columns(self, data):
+        """Mask over the wavelength columns for some rows of the image (2-D raw counts)."""
+        return image_mask(data, self.level, self.fraction, self.grow)
 
 
 def _maxima(y, half=2):
@@ -112,7 +128,7 @@ def detect_saturation(x, y, level: float | None = None, fraction: float = 0.95,
                 < top - 0.3 * (top - floor)]
         at_top = int(np.count_nonzero(ys >= top - 0.001 * (top - floor)))
         if at_top >= 2 and any(0.998 * (2 ** b - 1) <= top <= 2 ** b - 1
-                               for b in (12, 14, 15, 16, 18, 20)):
+                               for b in ADC_BITS):
             how = "adc"
         elif len(tops) >= 2 and 0.005 * (top - floor) > 2 * noise and all(
                 _too_flat(ys, i, floor, noise, 0.005) for i in tops):
@@ -150,3 +166,62 @@ def detect_saturation(x, y, level: float | None = None, fraction: float = 0.95,
         else:
             i += 1
     return Saturation(float(level), mask, how, runs)
+
+
+def image_mask(data, level: float, fraction: float = 0.95, grow: int = 1) -> np.ndarray:
+    """Columns of an image (rows x columns of raw counts) where a pixel reaches
+    fraction * level, widened by `grow` columns on either side."""
+    data = np.atleast_2d(np.asarray(data, float))
+    m = np.nanmax(np.where(np.isfinite(data), data, -np.inf), axis=0) >= fraction * level
+    for _ in np.arange(grow):
+        m = m | np.r_[m[1:], False] | np.r_[False, m[:-1]]
+    return m
+
+
+def detect_saturation_image(x, data, level: float | None = None, rows=None,
+                            fraction: float = 0.95, grow: int = 1) -> Saturation | None:
+    """Saturated wavelength columns of a streak image; None if there are none.
+
+    x      wavelength of the columns
+    data   raw counts, rows (time) x columns (wavelength)
+    level  saturation level in counts; None: from the whole image, if it shows one
+           (two or more pixels at the full scale of a 12- to 20-bit converter, or
+           three or more pixels in different rows clipped at the same maximum)
+    rows   boolean mask of the rows to judge (the time window); default all
+    """
+    x = np.asarray(x, float)
+    data = np.asarray(data, float)
+    if data.ndim != 2 or data.shape[1] != len(x) or not np.isfinite(data).any():
+        return None
+    how = "given"
+    if level is None:
+        top = float(np.nanmax(data))
+        if top <= 0:
+            return None
+        hit = data >= top - max(1e-9 * top, 1e-12)
+        n = int(np.count_nonzero(hit))
+        if n >= 2 and any(0.998 * (2 ** b - 1) <= top <= 2 ** b - 1 for b in ADC_BITS):
+            how = "adc"
+        elif n >= 3 and top >= 100 and len(np.unique(np.nonzero(hit)[0])) >= 2:
+            how = "clipped"
+        else:
+            return None
+        level = top
+    part = data if rows is None else data[np.asarray(rows, bool)]
+    m = image_mask(part, level, fraction, grow) if len(part) else np.zeros(len(x), bool)
+    if not m.any():
+        return None
+    peak = np.nanmax(part, axis=0)
+    o = np.argsort(x, kind="stable")
+    ms, ps, xs = m[o], peak[o], x[o]
+    runs, i = [], 0
+    while i < len(ms):                                  # one position per run of columns
+        if ms[i]:
+            j = i
+            while j + 1 < len(ms) and ms[j + 1]:
+                j += 1
+            runs.append(float(xs[i + int(np.argmax(ps[i:j + 1]))]))
+            i = j + 1
+        else:
+            i += 1
+    return Saturation(float(level), m, how, runs, image=True, fraction=fraction, grow=grow)

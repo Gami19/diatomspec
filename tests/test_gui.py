@@ -283,7 +283,12 @@ class TestFileBrowser(unittest.TestCase):
                 self.assertIn("読めません", win.file_info.text())
                 self.assertEqual(errors, [])
 
-                win.on_file_activated(row["a_14kV.csv"])          # load
+                t.setCurrentCell(row["a_14kV.csv"], 0)            # preview, then load it:
+                self.assertIsNotNone(win.preview)
+                win.on_file_activated(row["a_14kV.csv"])          # the preview goes
+                self.assertIsNone(win.preview)
+                px = win.c_prev.getData()[0]
+                self.assertTrue(px is None or len(px) == 0)
                 self.assertEqual(win.meas_name, "a_14kV.csv")
                 self.assertTrue(t.item(row["a_14kV.csv"], 0).font().bold())
                 win.clear_measured()
@@ -453,6 +458,12 @@ class TestStreakWindow(unittest.TestCase):
                 self.assertFalse(sw.image_dock.isHidden())
                 self.assertFalse(sw.side_dock.isHidden())
                 self.assertIs(sw.image_dock.parent(), win)
+                # saturation of streak data: judged on the pixels of the chosen rows
+                win.sat_mode.setCurrentIndex(win.sat_mode.findData("level"))
+                win.sat_level.setValue(float(sw.streak.data.max()) * 0.9)
+                self.assertTrue(win.saturation is not None and win.saturation.image)
+                self.assertIn("画像の画素で判定", win.sat_info.text())
+                win.sat_mode.setCurrentIndex(win.sat_mode.findData("auto"))
                 # the image follows the wavelength range of the spectrum
                 win.plot.setXRange(370, 390, padding=0)
                 np.testing.assert_allclose(sw.img_plot.getViewBox().viewRange()[0], [370, 390])

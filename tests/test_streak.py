@@ -142,6 +142,40 @@ class TestStreak(unittest.TestCase):
         self.assertEqual(len(lines), len(w) + 1)
         self.assertTrue(lines[0].startswith("t (ns) start"))
 
+    def test_saturation_on_pixels(self):
+        """Judged on the raw pixels of each time window, not on a mean spectrum."""
+        from diatomspec.saturation import detect_saturation, detect_saturation_image
+        s = streak.read_streak(self.path)
+        self.assertIsNone(detect_saturation_image(s.wavelength, s.data))
+        d = s.data.copy()
+        k = int(np.argmax(d.max(axis=0)))
+        d[30:32, k - 1:k + 2] = 65535                     # a short clipped spot, late in time
+        r = detect_saturation_image(s.wavelength, d)
+        self.assertEqual((r.how, r.level, r.image), ("adc", 65535.0, True))
+        self.assertEqual(int(r.mask.sum()), 5)            # three columns and one on each side
+        self.assertEqual(int(r.columns(d[:20]).sum()), 0)  # windows before it: nothing
+        self.assertEqual(int(r.columns(d[25:35]).sum()), 5)
+        # the time-averaged spectrum shows nothing of it
+        self.assertIsNone(detect_saturation(s.wavelength, d.mean(axis=0)))
+        # a given level; rows limit the judgement to a time window
+        q = detect_saturation_image(s.wavelength, d, 30000, rows=s.time < s.time[20])
+        self.assertIsNone(q)
+        # series: only the windows with the spot lose those columns
+        s2 = streak.Streak(s.wavelength, s.time, d)
+        seen = []
+        orig = fit.fit_spectrum
+
+        def spy(x, y, comps, drop=None, **kw):
+            seen.append(0 if drop is None else int(np.sum(drop)))
+            raise ValueError("skip")
+        fit.fit_spectrum = spy
+        try:
+            streak.fit_series(s2, ["N2_SPS"], [(s.time[0], s.time[10]), (s.time[28], s.time[33])],
+                              saturation=r, fwhm=FWHM)
+        finally:
+            fit.fit_spectrum = orig
+        self.assertEqual(seen, [0, 5])
+
     def test_command_line(self):
         out = pathlib.Path(self.dir.name) / "cli"
         with redirect_stdout(io.StringIO()) as f:

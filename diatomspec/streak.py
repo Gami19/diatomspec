@@ -135,7 +135,8 @@ def fit_series(streak: Streak, components, windows, *, calibration=None, saturat
 
     components   keys of the library or fit.Component objects
     calibration  calibrate.Calibration applied to every spectrum (axis, response)
-    saturation   saturation.Saturation of the whole data (mask over wavelength) or None
+    saturation   saturation.Saturation or None; one judged on the image (.image) is
+                 judged again on the rows of every window, otherwise its mask is used
     progress     called with (done, total) after every window
     options      keyword arguments of fit.fit_spectrum (fwhm, range, baseline, ...)
 
@@ -147,7 +148,9 @@ def fit_series(streak: Streak, components, windows, *, calibration=None, saturat
     for k, (a, b) in enumerate(windows):
         try:
             x, y = streak.spectrum(a, b)
-            drop = None if saturation is None else saturation.mask
+            drop = (None if saturation is None
+                    else saturation.columns(streak.data[streak._rows(a, b)]) if saturation.image
+                    else saturation.mask)
             if calibration is not None:
                 x, y = calibration.apply(x, y, dark=0.0)
             r = fit_spectrum(x, y, comps, drop=drop, **options)
@@ -197,7 +200,7 @@ def write_series(rows, path, time_unit="ns"):
 # ---------------------------------------------------------------- command line
 def main(argv=None):
     from .calibrate import Calibration
-    from .saturation import detect_saturation
+    from .saturation import detect_saturation_image
     from .systems import configure, list_systems
     from .fit import system_component
     ap = argparse.ArgumentParser(prog="python -m diatomspec.streak",
@@ -234,7 +237,7 @@ def main(argv=None):
     sat = None
     if a.saturation != "off":
         level = None if a.saturation == "auto" else float(a.saturation)
-        sat = detect_saturation(*s.spectrum(), level)   # on the time-averaged spectrum
+        sat = detect_saturation_image(s.wavelength, s.data, level)  # on the raw pixels
         if sat:
             print(sat.describe())
     comps = [system_component(k, configure(k), T_rot=a.T_rot, T_vib=a.T_vib,

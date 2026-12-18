@@ -31,7 +31,7 @@ except ImportError as exc:  # pragma: no cover
 from . import __version__, systems
 from .cli import compute_rows
 from . import calibrate
-from .saturation import detect_saturation
+from .saturation import detect_saturation, detect_saturation_image
 from .streak import is_streak_file, read_streak
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
                   read_spectrum)
@@ -231,6 +231,14 @@ def make_components(parts, cache):
         comps.append(Component(q["name"], cache[key], T_rot=q["T_rot"], T_vib=q["T_vib"],
                                vib=q["vib"], units=q["cfg"]["simulation"].get("units", "energy")))
     return comps
+
+
+def same_file(a, b) -> bool:
+    """Whether two paths name the same file."""
+    try:
+        return pathlib.Path(a).resolve() == pathlib.Path(b).resolve()
+    except OSError:
+        return str(a) == str(b)
 
 
 def config_key(cfg, method):
@@ -1288,10 +1296,15 @@ class MainWindow(QtWidgets.QMainWindow):
         takes the settings as they are now."""
         unit, cal, axis, shift = (self.meas_axis.currentData(), self.active_calibration(),
                                   self.axis, self.shift.value())
-        mask = None if self.saturation is None else self.saturation.mask.copy()
+        sat, streak = self.saturation, self.streak
+        fixed = None if sat is None else sat.mask.copy()
 
-        def prepare(data):
+        def prepare(data, window=None):
+            """window (t0, t1): saturation judged on the image rows of that window"""
             x, y, i = on_axis(data, unit, cal, axis, shift, index=True)
+            mask = (sat.columns(streak.data[streak._rows(*window)])
+                    if sat is not None and sat.image and window is not None and streak is not None
+                    else fixed)
             return x, y, (None if mask is None or len(mask) != len(data[0]) else mask[i])
         return prepare
 
@@ -1323,9 +1336,17 @@ class MainWindow(QtWidgets.QMainWindow):
         mode = self.sat_mode.currentData()
         self.sat_level.setEnabled(mode == "level")
         self.saturation = None
-        if self.measured is not None and mode != "off":
-            self.saturation = detect_saturation(
-                *self.measured, self.sat_level.value() if mode == "level" else None)
+        level = self.sat_level.value() if mode == "level" else None
+        if self.measured is not None and mode != "off" and self.streak is not None:
+            # streak: the raw pixels of the chosen time rows, not the mean spectrum
+            s = self.streak
+            try:
+                rows = s._rows(*(self.streak_range or (None, None)))
+            except ValueError:
+                rows = None
+            self.saturation = detect_saturation_image(s.wavelength, s.data, level, rows)
+        elif self.measured is not None and mode != "off":
+            self.saturation = detect_saturation(*self.measured, level)
         if self.measured is None:
             self.sat_info.setText("")
         elif self.saturation is None:
@@ -2698,6 +2719,10 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.meas_name = pathlib.Path(path).name
         self.meas_path = str(pathlib.Path(path).resolve())
+        if self.preview is not None and same_file(self.preview[0], path):
+            self.preview = None             # the loaded curve takes its place (drawn below)
+            self.preview_clear.setEnabled(False)
+            self.draw_preview()
         self.meas_info.setText(self.meas_name)
         self.streak, self.streak_key = s, None
         self.act_streak.setEnabled(s is not None)

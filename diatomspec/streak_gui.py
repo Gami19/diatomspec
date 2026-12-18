@@ -45,7 +45,7 @@ class SeriesWorker(QtCore.QThread):
                 if self.stop:
                     break
                 try:
-                    x, y, drop = self.prepare(self.streak.spectrum(a, b))
+                    x, y, drop = self.prepare(self.streak.spectrum(a, b), (a, b))
                     rows.append((a, b, fit_spectrum(x, y, comps, drop=drop, **self.options), ""))
                 except ValueError as exc:
                     rows.append((a, b, None, str(exc)))
