@@ -416,6 +416,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setCorner(Qt.Corner.TopRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self.setCorner(Qt.Corner.BottomRightCorner, Qt.DockWidgetArea.RightDockWidgetArea)
         self.streak_win = StreakPanel(self)
+        from .transport_gui import TransportPanel
+        self.transport = TransportPanel(self)
+        self.transport.attach()
         self._build_menu()
         self.apply_theme(self.settings.value("theme", "dark"))
         if toml:
@@ -915,6 +918,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if hasattr(self, "streak_win"):
             self.streak_win.apply_theme()
             self.streak_win.draw_series()
+        if hasattr(self, "transport"):
+            self.transport.apply_theme()
 
     def switch_theme(self):
         self.apply_theme("light" if self.act_light.isChecked() else "dark")
@@ -2797,6 +2802,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event):
         self.streak_win.stop_series()
         self.streak_win.close()
+        self.transport.wait()
         for w in (self.fit_worker, self.cal_worker):
             if w is not None:
                 self.hide()
@@ -2808,19 +2814,29 @@ class MainWindow(QtWidgets.QMainWindow):
         super().closeEvent(event)
 
 
-def main(argv=None):
+def main(argv=None, splash=None):
+    """Start the GUI.  splash: a start-up screen already shown (tools/gui_main.py shows
+    one before the heavy modules load); otherwise one is shown here."""
     ap = argparse.ArgumentParser(description="diatomspec GUI")
     ap.add_argument("input", nargs="?", help="TOML input file, or a saved work state (.json)")
     ap.add_argument("--system", default="N2_SPS", help="built-in band system")
+    ap.add_argument("--no-splash", action="store_true", help="起動画面を出さない")
     a = ap.parse_args(argv)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
     icon = pathlib.Path(__file__).with_name("data") / "icon.png"
     if icon.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon)))
+    if splash is None and not a.no_splash:
+        from .splash import show_splash
+        splash = show_splash()
+    if splash is not None:
+        splash.status("画面を作っています…")
     session = a.input if a.input and a.input.lower().endswith(".json") else None
     win = MainWindow(a.system, None if session else a.input)
     win.show()
+    if splash is not None:
+        splash.finish(win)
     if session:
         win.read_session(session)
     return app.exec()

@@ -262,7 +262,7 @@ class TestFileBrowser(unittest.TestCase):
             before = win.settings.value("browse_dir")
             try:
                 self.assertEqual([win.tabs.tabText(i) for i in range(win.tabs.count())],
-                                 ["ファイル", "計算", "実測とフィット", "校正"])
+                                 ["ファイル", "計算", "実測とフィット", "校正", "電子輸送"])
                 self.assertEqual(win.tabs.currentIndex(), 1)
                 self.assertTrue(win.set_folder(str(d), remember=False))
                 self.assertEqual(win.settings.value("browse_dir"), before)
@@ -453,11 +453,19 @@ class TestStreakWindow(unittest.TestCase):
                 self.assertTrue(win.act_streak.isEnabled())
                 # docks in the main window and a settings tab, only while streak data are open
                 tabs = [win.tabs.tabText(i) for i in range(win.tabs.count())]
-                self.assertEqual(tabs, ["ファイル", "計算", "実測とフィット", "ストリーク", "校正"])
+                self.assertEqual(tabs, ["ファイル", "計算", "実測とフィット", "ストリーク", "校正", "電子輸送"])
                 self.assertIs(win.tabs.currentWidget(), sw.settings_tab)
                 self.assertFalse(sw.image_dock.isHidden())
                 self.assertFalse(sw.side_dock.isHidden())
                 self.assertIs(sw.image_dock.parent(), win)
+                # ranges on the image: edges only, or filled bands when asked
+                sw.show_bands(False, remember=False)
+                self.assertEqual(sw.t_region.brush.color().alpha(), 0)
+                self.assertEqual(sw.w_region.brush.color().alpha(), 0)
+                sw.show_bands(True, remember=False)
+                self.assertGreater(sw.t_region.brush.color().alpha(), 0)
+                self.assertGreater(sw.w_region.brush.color().alpha(), 0)
+                sw.show_bands(sw.bands.isChecked(), remember=False)
                 # saturation of streak data: judged on the pixels of the chosen rows
                 win.sat_mode.setCurrentIndex(win.sat_mode.findData("level"))
                 win.sat_level.setValue(float(sw.streak.data.max()) * 0.9)
@@ -675,3 +683,175 @@ class TestCurveMenu(unittest.TestCase):
             self.assertIn(win.curve_menu.menuAction(), win.plot.getViewBox().menu.actions())
         finally:
             win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestSplash(unittest.TestCase):
+    def test_splash(self):
+        from diatomspec.splash import show_splash
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        s = show_splash("9.9.9")
+        try:
+            self.assertTrue(s.isVisible())
+            self.assertEqual((s.width(), s.height()), (460, 250))
+            s.status("読み込み中")
+            self.assertEqual(s.message(), "読み込み中")
+            w = QtWidgets.QWidget()
+            w.show()
+            s.finish(w)
+            app.processEvents()
+            self.assertFalse(s.isVisible())
+            w.close()
+        finally:
+            s.close()
+
+
+class TestTransportTab(unittest.TestCase):
+    @staticmethod
+    def wait_for(app, tp, n):
+        for _ in range(3000):
+            app.processEvents()
+            QtCore.QThread.msleep(20)
+            if tp.worker is None and len(tp.history) >= n:
+                return
+        raise AssertionError("the calculation did not finish")
+
+    def test_transport_tab(self):
+        from tests.test_transport import split_files
+        Q = QtCore.Qt.CheckState
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as d:
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            tp = win.transport
+            curves = lambda plot: len(plot.listDataItems())
+            try:
+                win.show()
+                self.assertTrue(tp.dock.isHidden())
+                win.tabs.setCurrentWidget(tp.settings_tab)
+                self.assertFalse(tp.dock.isHidden())
+                tp.run()                                  # no cross sections yet
+                self.assertEqual(len(errors), 1)
+                # one file per gas, combined
+                fx, fy = split_files(d)
+                self.assertTrue(tp.load_cross_sections(fx))
+                self.assertTrue(tp.load_cross_sections(fy))
+                self.assertEqual(tp.files.count(), 2)
+                self.assertEqual(tp.procs_table.rowCount(), 5)
+                self.assertEqual([tp.mix.item(r, 0).text() for r in range(tp.mix.rowCount())],
+                                 ["X", "Y"])
+                self.assertIn("問題は見つかりませんでした", tp.issues.item(0).text())
+                # the cross sections of the selected rows
+                tp.procs_table.selectRow(2)
+                self.assertEqual(curves(tp.x_plot), 1)
+                self.assertIs(tp.view_tabs.currentWidget(), tp.x_plot)
+                # other ways to choose what the cross-section plot shows
+                tp.xs_mode.setCurrentIndex(tp.xs_mode.findData("species"))
+                tp.xs_species.setCurrentText("Y")
+                self.assertEqual(tp.cross_section_rows(), [3, 4])
+                self.assertEqual(curves(tp.x_plot), 2)
+                tp.xs_mode.setCurrentIndex(tp.xs_mode.findData("all"))
+                self.assertEqual(curves(tp.x_plot), 5)        # row 2 drawn on top, thick
+                tp.procs_table.item(1, 0).setCheckState(Q.Unchecked)
+                tp.xs_mode.setCurrentIndex(tp.xs_mode.findData("enabled"))
+                self.assertEqual(tp.cross_section_rows(), [0, 2, 3, 4])
+                tp.procs_table.item(1, 0).setCheckState(Q.Checked)
+                tp.xs_mode.setCurrentIndex(tp.xs_mode.findData("selected"))
+                self.assertEqual(curves(tp.x_plot), 1)
+                # switching off the elastic table of X: an error, and no run
+                tp.procs_table.item(0, 0).setCheckState(Q.Unchecked)
+                self.assertFalse(tp.cs.blocks[0].enabled)
+                self.assertTrue(any("ありません" in tp.issues.item(i).text()
+                                    for i in range(tp.issues.count())))
+                tp.run()
+                self.assertEqual(len(errors), 2)
+                self.assertIsNone(tp.worker)
+                tp.enable_all()
+                self.assertTrue(all(b.enabled for b in tp.cs.blocks))
+                # one run
+                tp.set_mixture({"X": 0.9, "Y": 0.1})
+                self.assertEqual(tp.mixture(), {"X": 0.9, "Y": 0.1})
+                tp.en_lo.setValue(20)
+                tp.en_hi.setValue(1000)
+                tp.en_n.setValue(5)
+                tp.run()
+                self.wait_for(app, tp, 1)
+                res = tp.result
+                self.assertEqual(len(res.en), 5)
+                self.assertEqual(res.label, "X 90% Y 10%，300 K")
+                self.assertEqual(curves(tp.q_plot), 1)
+                checked = [tp.procs.item(i).text() for i in range(tp.procs.count())
+                           if tp.procs.item(i).checkState() == Q.Checked]
+                self.assertTrue(any("電離" in t for t in checked))
+                self.assertEqual(curves(tp.k_plot), len(checked))
+                tp.ratio_a.setCurrentIndex([c.kind for c in res.collisions].index("IONIZATION"))
+                tp.ratio_b.setCurrentIndex([c.kind for c in res.collisions].index("EXCITATION"))
+                tp.ratio_on.setChecked(True)
+                self.assertEqual(curves(tp.k_plot), 1)
+                tp.ratio_on.setChecked(False)
+                self.assertEqual(curves(tp.f_plot), 1)
+                # a sweep of the fraction of Y: three more results, drawn together
+                tp.set_sweep("fraction", 0, 20, 3, species="Y")
+                self.assertIn("3 通り", tp.sw_note.text())
+                tp.run()
+                self.wait_for(app, tp, 4)
+                self.assertEqual([r.label for r in tp.history[1:]], ["Y 0%", "Y 10%", "Y 20%"])
+                self.assertEqual(len(tp.checked_results()), 3)
+                self.assertEqual(tp.xaxis.currentData(), "param")   # chosen for a sweep
+                tp.quantity.setCurrentIndex(tp.quantity.findData("eta_n"))
+                self.assertEqual(curves(tp.q_plot), 1)
+                x, y = tp.q_plot.listDataItems()[0].getData()
+                self.assertEqual(list(x), [10.0, 20.0])            # 0 % has eta = 0 (log axis)
+                tp.xaxis.setCurrentIndex(tp.xaxis.findData("en"))
+                tp.quantity.setCurrentIndex(tp.quantity.findData("mean_energy"))
+                self.assertEqual(curves(tp.q_plot), 3)
+                self.assertEqual(curves(tp.f_plot), 3)
+                tp.hist.item(0).setCheckState(Q.Checked)
+                self.assertEqual(curves(tp.q_plot), 4)
+                # renaming a result
+                tp.hist.item(0).setText("基準")
+                self.assertEqual(tp.history[0].label, "基準")
+                # save menu
+                texts = [a.text() for a in tp.save_menu.actions()]
+                self.assertIn("速度係数：チェックした過程", texts)
+                self.assertIn("EEDF：選んだ E/N", texts)
+                sub = tp.save_menu.actions()[0].menu()
+                self.assertEqual(len(sub.actions()), 8 + 2)    # 8 quantities, separator, table
+                p = pathlib.Path(d) / "sel.csv"
+                ask = QtWidgets.QFileDialog.getSaveFileName
+                QtWidgets.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(p), ""))
+                try:
+                    next(a for a in tp.save_menu.actions()
+                         if a.text() == "速度係数：チェックした過程").trigger()
+                    with open(p, encoding="utf-8-sig") as fp:
+                        head = fp.read().splitlines()[1].split(",")
+                    self.assertEqual(len(head), 1 + len(tp.checked_processes()))
+                    cmp_menu = next(a.menu() for a in tp.save_menu.actions()
+                                    if a.text().startswith("履歴の比較"))
+                    cmp_menu.actions()[0].trigger()
+                    with open(p, encoding="utf-8-sig") as fp:
+                        head = fp.read().splitlines()[1].split(",")
+                    self.assertEqual(head, ["E/N (Td)", "基準", "Y 0%", "Y 10%", "Y 20%"])
+                finally:
+                    QtWidgets.QFileDialog.getSaveFileName = ask
+                files = tp.save_folder(folder=str(pathlib.Path(d) / "all"))
+                self.assertEqual(len(files), 11)
+                # history: save, clear, read again
+                h = tp.save_history(path=str(pathlib.Path(d) / "h.json"))
+                tp.clear_history()
+                self.assertIsNone(tp.result)
+                self.assertFalse(tp.save_btn.isEnabled())
+                self.assertEqual(curves(tp.q_plot), 0)
+                self.assertTrue(tp.load_history(path=h))
+                self.assertEqual([r.label for r in tp.history], ["基準", "Y 0%", "Y 10%", "Y 20%"])
+                tp.hist.setCurrentRow(0)
+                tp.remove_result()
+                self.assertEqual(len(tp.history), 3)
+                # removing a file removes its processes
+                tp.files.setCurrentRow(1)
+                tp.remove_file()
+                self.assertEqual(tp.procs_table.rowCount(), 3)
+                self.assertEqual(errors[2:], [])
+            finally:
+                win.close()

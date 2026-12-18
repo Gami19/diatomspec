@@ -45,3 +45,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------------------------------------------
+
+The folder diatomspec/_vendor/bolos is NOT covered by the MIT License above.
+It is an unmodified copy of BOLOS (Python 3 port Py3bolos,
+https://github.com/NamihiraWangLAB/Py3bolos; original BOLOS by Alejandro Luque,
+https://github.com/aluque/bolos), distributed under the GNU Library General
+Public License, version 2. See diatomspec/_vendor/bolos/LICENSE.txt and
+diatomspec/_vendor/bolos/ORIGIN.md.

@@ -6,4 +6,4 @@ from .spectrum import BandSpec, compute_lines, add_intensities, synthesize
 
 __all__ = ["ElectronicState", "Molecule", "molecule_from_dict", "solve_level",
            "solve_J", "BandSpec", "compute_lines", "add_intensities", "synthesize"]
-__version__ = "1.5.2"
+__version__ = "1.6.0"
