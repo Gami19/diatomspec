@@ -118,6 +118,34 @@ def scale_to(measured, model):
 SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv", ".dac")
 
 
+def fill_systems(box):
+    """Molecular band systems, a separator, then the atomic line lists."""
+    atoms = False
+    for s in systems.list_systems():
+        if s.get("kind") == "atom" and not atoms:
+            box.insertSeparator(box.count())
+            atoms = True
+        box.addItem(s["name"], s["key"])
+
+
+def link_x(a, b):
+    """Keep the x ranges of two plots equal (both ways)."""
+    busy = []
+
+    def follow(src, dst):
+        def go(_, rng):
+            if busy:
+                return
+            busy.append(1)
+            try:
+                dst.setXRange(*rng, padding=0)
+            finally:
+                busy.clear()
+        return go
+    a.getViewBox().sigXRangeChanged.connect(follow(a, b))
+    b.getViewBox().sigXRangeChanged.connect(follow(b, a))
+
+
 def on_axis(data, unit, cal, axis, shift, index=False):
     """Measured (x, y) as read -> positions on axis, calibrated, with the manual shift,
     sorted. index: also the indices of the points in the data as read."""
@@ -406,6 +434,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.again = False
         self.x = self.y = self.inten = np.zeros(0)
         self.settings = QtCore.QSettings("diatomspec", "gui")
+        from .dockbar import DockManager
+        self.docks = DockManager(self)        # result docks: full window and back
         self.timer = self._timer(30, self.redraw)
         self.table_timer = self._timer(250, self.update_table)
         self._build_controls()
@@ -443,8 +473,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_controls(self):
         W = QtWidgets
         self.system = W.QComboBox()
-        for s in systems.list_systems():
-            self.system.addItem(s["name"], s["key"])
+        fill_systems(self.system)
         self.system.setSizeAdjustPolicy(
             W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.vu, self.vl = W.QLineEdit(), W.QLineEdit()
@@ -462,10 +491,16 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("v′", self.vu)
         f.addRow("v″", self.vl)
         f.addRow("J の上限", self.jmax)
+        self.atom_int = combo([("boltzmann", "励起温度（ボルツマン分布）"),
+                               ("nist", "NIST の相対強度（光源に依存）")])
+        self.atom_int.setToolTip("原子の線の相対強度の決め方．励起温度：I ∝ g_k A_ki ν exp(−E_k/kT)．"
+                                 "NIST の相対強度は測った光源と条件に依存する目安です．")
+        f.addRow("相対強度", self.atom_int)
+        self.form_system = f
         f.addRow(self.run_btn)
         f.addRow(self.note)
 
-        self.trot = ValueSlider(20, 20000, 300, suffix=" K")
+        self.trot = ValueSlider(20, 60000, 300, suffix=" K")
         self.tvib = ValueSlider(50, 50000, 3000, suffix=" K", step=100)
         self.use_pop = W.QCheckBox("入力ファイルの振動分布を使う")
         g2 = W.QGroupBox("温度")
@@ -473,6 +508,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow("回転温度", self.trot)
         f.addRow("振動温度", self.tvib)
         f.addRow("", self.use_pop)
+        self.form_temp = f
 
         self.axis_box = combo(AXES)
         self.lo, self.hi = number(3, 0, 1e6), number(3, 0, 1e6)
@@ -480,6 +516,13 @@ class MainWindow(QtWidgets.QMainWindow):
         rng.addWidget(self.lo, 1)
         rng.addWidget(W.QLabel("〜"))
         rng.addWidget(self.hi, 1)
+        self.fit_range_btn = W.QPushButton("実測に合わせる")
+        self.fit_range_btn.setToolTip("計算の範囲を，読み込んだ実測スペクトルの範囲"
+                                      "（今の横軸，校正とずれの補正のあと）に合わせます．")
+        self.fit_range_btn.setEnabled(False)
+        self.fit_range_auto = W.QCheckBox("実測を読み込んだら範囲を自動で合わせる")
+        self.fit_range_auto.setChecked(
+            str(self.settings.value("fit_range_on_load", "true")).lower() == "true")
         self.profile = combo(PROFILES)
         self.fwhm = ValueSlider(0.001, 100, 0.1, decimals=4, step=0.01)
         self.fwhm_l = ValueSlider(0.001, 100, 0.02, decimals=4, step=0.01)
@@ -487,6 +530,8 @@ class MainWindow(QtWidgets.QMainWindow):
         f = W.QFormLayout(g3)
         f.addRow("横軸", self.axis_box)
         f.addRow("範囲", rng)
+        f.addRow("", self.fit_range_btn)
+        f.addRow("", self.fit_range_auto)
         f.addRow("線形", self.profile)
         f.addRow("半値全幅", self.fwhm)
         f.addRow("ローレンツ幅", self.fwhm_l)
@@ -524,8 +569,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.sat_info)
 
         self.part_box = W.QComboBox()
-        for s in systems.list_systems():
-            self.part_box.addItem(s["name"], s["key"])
+        fill_systems(self.part_box)
         self.part_box.setSizeAdjustPolicy(
             W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.part_add = W.QPushButton("追加")
@@ -738,7 +782,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.tabs = W.QTabWidget()
         self.tabs.addTab(page((g1, g2, g3)), "計算")
-        self.tabs.addTab(page((g4, g5, g6, g7, g8)), "実測とフィット")
+        from .identify_gui import IdentifyPanel
+        self.ident = IdentifyPanel(self)
+        self.tabs.addTab(page((g4, g5, g6, g7, self.ident, g8)), "実測とフィット")
         self.tabs.addTab(page((g9, g10, g11, g12, g13)), "校正")
         self.tabs.insertTab(0, self._build_files(), "ファイル")
         self.tabs.setCurrentIndex(1)            # start on the calculation
@@ -756,10 +802,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.use_pop.toggled.connect(self.on_population)
         self.profile.currentIndexChanged.connect(self.on_profile)
         self.axis_box.currentIndexChanged.connect(self.on_axis)
+        self.atom_int.currentIndexChanged.connect(self.on_atom_intensity)
         for s in (self.trot, self.tvib, self.fwhm, self.fwhm_l):
             s.changed.connect(self.schedule)
         for w in (self.lo, self.hi):
             w.valueChanged.connect(self.on_range)
+        self.fit_range_btn.clicked.connect(self.fit_range_to_measured)
+        self.fit_range_auto.toggled.connect(
+            lambda on: self.settings.setValue("fit_range_on_load", "true" if on else "false"))
         self.shift.valueChanged.connect(self.schedule)
         self.meas_axis.currentIndexChanged.connect(self.schedule)
         self.sat_mode.currentIndexChanged.connect(self.update_saturation)
@@ -816,12 +866,17 @@ class MainWindow(QtWidgets.QMainWindow):
             c.setDownsampling(auto=True, method="peak")
             c.setClipToView(True)
         self.marker = pg.InfiniteLine(angle=90, pen=pg.mkPen("#e08e0b", width=1.2))
+        self.ident.connect_plot()
         self.marker.hide()
         self.plot.addItem(self.marker, ignoreBounds=True)
         self.resid = pg.PlotWidget()
         self.resid.showGrid(x=True, y=True, alpha=0.15)
         self.resid.setLabel("left", "実測−計算")
-        self.resid.setXLink(self.plot)
+        # the same x range as the spectrum.  Not setXLink: that lines the two views up by
+        # their positions on the screen, which goes wrong when the residual plot is
+        # shown after it was hidden (its geometry is stale) or with display scaling.
+        link_x(self.plot, self.resid)
+        self.resid.getViewBox().enableAutoRange(x=False)     # x follows the spectrum only
         self.zero = self.resid.addLine(y=0)
         self.c_resid = self.resid.plot()
         for p in (self.plot, self.resid):
@@ -1015,6 +1070,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for b in blockers:
             b.unblock()
         self.note.setText(cfg.get("system", {}).get("validation", ""))
+        self.show_atom_controls(cfg)
         self.model.clear()
         self.count.clear()
         self.marker.hide()
@@ -1022,9 +1078,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.on_population()
         self.compute()
 
+    def show_atom_controls(self, cfg):
+        """Atomic lines: excitation temperature, intensity mode; no v, J, T_vib."""
+        atom = "atom" in cfg
+        for w in (self.vu, self.vl, self.jmax):
+            self.form_system.setRowVisible(w, not atom)
+        self.form_system.setRowVisible(self.atom_int, atom)
+        self.form_temp.setRowVisible(self.tvib, not atom)
+        self.form_temp.labelForField(self.trot).setText("励起温度" if atom else "回転温度")
+        self.trot.setToolTip("原子の線：上準位の分布をこの温度のボルツマン分布とします" if atom else "")
+        if atom:
+            with QtCore.QSignalBlocker(self.atom_int):
+                self.atom_int.setCurrentIndex(max(0, self.atom_int.findData(
+                    cfg["atom"].get("intensity", "boltzmann"))))
+            self.trot.setEnabled(self.atom_int.currentData() == "boltzmann")
+        else:
+            self.trot.setEnabled(True)
+
+    def on_atom_intensity(self, *_):
+        if self.cfg is not None and "atom" in self.cfg:
+            self.trot.setEnabled(self.atom_int.currentData() == "boltzmann")
+            self.compute()
+
     def build_config(self):
         """The configuration with the edited levels and J limit."""
         cfg = copy.deepcopy(self.cfg)
+        if "atom" in cfg:
+            cfg["atom"]["intensity"] = self.atom_int.currentData()
         vu, vl = parse_levels(self.vu.text()), parse_levels(self.vl.text())
         for t in cfg["simulation"]["transitions"]:
             if self.vu.text() != self._v0[0]:
@@ -1109,6 +1189,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.schedule()
         self.reset_view()
 
+    def fit_range_to_measured(self, *_):
+        """Set the computed range to the range of the measured spectrum on the current
+        axis (calibrated, with the manual shift).  False if there is none."""
+        if self.measured is None:
+            return False
+        x, _ = self.measured_on_axis()
+        x = x[np.isfinite(x)]
+        if len(x) < 2 or not x.max() > x.min():
+            return False
+        for w, v in ((self.lo, float(x.min())), (self.hi, float(x.max()))):
+            with QtCore.QSignalBlocker(w):
+                w.setValue(v)
+        self.on_range()
+        self.statusBar().showMessage(
+            f"計算の範囲を実測に合わせました：{self.lo.value():g}～{self.hi.value():g}")
+        return True
+
     def on_axis(self, *_):
         """Convert range and widths to the new axis."""
         old, new = self.axis, self.axis_box.currentData()
@@ -1126,6 +1223,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.marker.hide()
         self.fit_result = None
         self.sharp_btn.setChecked(False)
+        self.ident.clear()
         self.redraw()
         self.reset_view()
 
@@ -1407,6 +1505,7 @@ class MainWindow(QtWidgets.QMainWindow):
         band = r.model - r.baseline
         top = band[r.used].max() or 1.0
         self.resid.show()
+        self.resid.setXRange(*self.plot.viewRange()[0], padding=0)
         self.legend.removeItem(self.c_meas)
         self.legend.addItem(self.c_meas, "実測")
         self.c_meas.setData(x, (r.y - r.baseline) / top)
@@ -1433,6 +1532,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def draw_measured(self):
         self.resid.setVisible(self.measured is not None)
+        self.resid.setXRange(*self.plot.viewRange()[0], padding=0)
         self.legend.removeItem(self.c_meas)
         self.c_meas.setData([], [])
         self.c_resid.setData([], [])
@@ -1594,7 +1694,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fit_save.setEnabled(True)
         rows = []
         for name, v, e in result.rows():
-            for a, b in ((" T_rot (K)", " 回転温度 (K)"), (" T_vib (K)", " 振動温度 (K)"),
+            for a, b in ((" T_rot (K)", " 回転温度 (K)"), (" T_exc (K)", " 励起温度 (K)"), (" T_vib (K)", " 振動温度 (K)"),
                          (" share (%)", " 寄与 (%)"), ("FWHM Gauss", "線幅（ガウス）"),
                          ("FWHM Lorentz", "線幅（ローレンツ）"), ("shift added to x", "波長の補正"),
                          ("cm-1", "cm⁻¹"), ("N(v'=", "占有数 (v′=")):
@@ -2632,7 +2732,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sat_level.setValue(float(m.get("saturation_level", self.sat_level.value())))
         f = find(m.get("file"), "実測スペクトル")
         if f:
-            self.load_measured(str(f), m.get("streak"))
+            self.load_measured(str(f), m.get("streak"), fit_range=False)   # keep the saved range
         else:
             self.clear_measured()
         # ---- calibration
@@ -2715,8 +2815,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if p:
             self.load_measured(p)
 
-    def load_measured(self, path, streak=None):
-        """streak: settings of the streak window to restore (time range, series)."""
+    def load_measured(self, path, streak=None, fit_range=None):
+        """streak: settings of the streak window to restore (time range, series).
+        fit_range: set the computed range to the data (None: as the check box says)."""
         try:
             if is_streak_file(path):
                 s = read_streak(path)
@@ -2747,14 +2848,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tabs.setCurrentWidget(self.streak_win.settings_tab)
         self.mark_loaded()
         self.meas_clear.setEnabled(True)
+        self.fit_range_btn.setEnabled(True)
         self.fit_result = None
         self.sharp_btn.setChecked(False)
+        self.ident.clear()
         self.update_saturation()
+        if self.fit_range_auto.isChecked() if fit_range is None else fit_range:
+            self.fit_range_to_measured()
         self.redraw()
 
     def clear_measured(self, *_):
         self.measured = self.fit_result = None
         self.meas_path = None
+        self.fit_range_btn.setEnabled(False)
         if self.streak is not None:
             self.streak_win.stop_series()
             self.streak_win.hide()
@@ -2764,6 +2870,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.update_saturation()
         self.sharp_btn.setChecked(False)
         self.meas_clear.setEnabled(False)
+        self.ident.clear()
         self.meas_info.setText("読み込んでいません")
         self.redraw()
 

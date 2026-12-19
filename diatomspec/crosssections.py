@@ -131,6 +131,14 @@ def scan_text(text: str, name: str) -> tuple[list[Block], list[Issue]]:
             i += 1
             continue
         target_line = lines[i + 1].strip()
+        if re.match(r"PROCESS\s*:", target_line, re.I) and "->" in target_line:
+            # the line of the species written as "PROCESS: N2 -> N2(C3)" (LXCat writes
+            # "PROCESS: E + N2 -> ..." as a comment, after the threshold)
+            target_line = re.sub(r"^PROCESS\s*:\s*", "", target_line, flags=re.I)
+            target_line = re.sub(r"^E\s*\+\s*", "", target_line, flags=re.I)
+            lines[i + 1] = target_line
+            err(i + 1, f"粒子の行が「PROCESS:」で始まっています．「{target_line}」として読みました．"
+                "（BOLSIG+ ではこの行は粒子の名前だけにする必要があります）", "info")
         j = i + 2
         if kind != "ATTACHMENT":
             if j >= n or _first_number(lines[j]) is None:

@@ -1,0 +1,40 @@
+# Xe I（キセノン原子）: atomic emission lines
+#
+# Source: NIST Atomic Spectra Database (A. Kramida, Yu. Ralchenko, J. Reader and NIST ASD
+# Team), https://physics.nist.gov/asd, lines 200-1100 nm, retrieved 2026-12-19
+# (tools/build_atoms.py).  628 lines, 105 with A_ki, E_k and g_k.
+#
+# Intensity: "boltzmann" -> I ~ g_k A_ki nu exp(-E_k / k T_exc) (energy units; photons:
+# without nu), T_exc = T_rot of the simulation; "nist" -> the relative intensities of
+# NIST ASD, which depend on the light source they were measured with.
+
+[system]
+key = "Xe_I"
+name = "Xe I（キセノン原子）"
+kind = "atom"
+validation = "NIST ASD の線（105 本に A 係数）．強度は励起温度のボルツマン分布か，NIST の相対強度"
+
+[molecule]
+name = "Xe I"
+
+[atom]
+species = "Xe I"
+lines = "Xe_I.csv"
+intensity = "boltzmann"
+
+[simulation]
+mode = "emission"
+T_rot = 10000.0
+T_vib = 10000.0
+
+[[simulation.transitions]]
+upper = "Xe I"
+lower = "Xe I"
+v_upper = [0]
+v_lower = [0]
+
+[simulation.spectrum]
+axis = "wavelength_air"
+range = [368.6, 1083.8]
+fwhm = 0.1
+profile = "gaussian"

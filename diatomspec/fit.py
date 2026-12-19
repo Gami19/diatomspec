@@ -94,6 +94,7 @@ class LineArrays:
 
     def __init__(self, rows: list[dict]):
         self.rows = rows
+        self.atom = bool(rows) and rows[0].get("kind") == "atom"   # T_rot = excitation T
 
         def col(k, t=float):
             return np.array([r[k] for r in rows], dtype=t)
@@ -108,7 +109,7 @@ class LineArrays:
         self.v_u = col("v_u", int)
         self.J_u, self.J_l = col("J_u"), col("J_l")
         self.label = np.array([r["label"] for r in rows], dtype=object)
-        self.band = np.array([f"{r['upper']}-{r['lower']} ({r['v_u']},{r['v_l']})"
+        self.band = np.array([r.get("band") or f"{r['upper']}-{r['lower']} ({r['v_u']},{r['v_l']})"
                               for r in rows], dtype=object)
 
     def __len__(self):
@@ -190,6 +191,7 @@ class ComponentResult:
     share: float                     # fraction of the fitted band emission in the range
     curve: np.ndarray                # on FitResult.x, without baseline; nan outside the range
     populations: dict = field(default_factory=dict)      # v': (N, error), max N = 1
+    atom: bool = False               # T_rot is the excitation temperature; no T_vib
 
 
 @dataclass
@@ -221,6 +223,10 @@ class FitResult:
         """[(quantity, value, error)]"""
         out = []
         for c in self.components:
+            if c.atom:
+                out.append((f"{c.name} T_exc (K)", c.T_rot, c.T_rot_err))
+                out.append((f"{c.name} share (%)", 100 * c.share, np.nan))
+                continue
             out.append((f"{c.name} T_rot (K)", c.T_rot, c.T_rot_err))
             if c.populations:
                 out += [(f"{c.name} N(v'={v})", n, e) for v, (n, e) in c.populations.items()]
@@ -324,7 +330,7 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
         vs = [v for v, s in per_v.items() if s > 2e-3 * sum(per_v.values())]
         locs.append(loc)
         vlist.append(vs)
-        ft = c.vib == "boltzmann" and c.fit_T_vib
+        ft = c.vib == "boltzmann" and c.fit_T_vib and not c.lines.atom
         if ft and len(vs) < 2:
             ft = False
             notes.append(f"{c.name}：範囲内に v′={vs[0]} のバンドしかないため，T_vib は求めず"
@@ -343,11 +349,14 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
 
     lnT = np.log(T_BOUNDS)
     i_rot, i_vib = [], []
+    shared = None                    # rotational temperature shared by the molecules
     for k, c in enumerate(components):
-        if share_T_rot and k and c.fit_T_rot and i_rot[0] is not None:
-            i_rot.append(i_rot[0])
+        if share_T_rot and not c.lines.atom and c.fit_T_rot and shared is not None:
+            i_rot.append(shared)
         else:
             i_rot.append(add(f"{c.name} T_rot", np.log(c.T_rot), *lnT) if c.fit_T_rot else None)
+            if share_T_rot and not c.lines.atom and shared is None:
+                shared = i_rot[-1]
         i_vib.append(add(f"{c.name} T_vib", np.log(c.T_vib), *lnT) if fit_tv[k] else None)
     i_w = add("FWHM", np.log(fwhm), np.log(fwhm / 4), np.log(4 * fwhm)) if fit_fwhm else None
     i_l = (add("FWHM (Lorentz)", np.log(fwhm_lorentz), np.log(fwhm_lorentz / 100),
@@ -472,7 +481,7 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
             c.name, tr, tr * ep[i_rot[k]] if i_rot[k] is not None else np.nan,
             tv if c.vib == "boltzmann" else np.nan,
             tv * ep[i_vib[k]] if i_vib[k] is not None else np.nan,
-            float(cc[inside] @ weight), cc, pops))
+            float(cc[inside] @ weight), cc, pops, c.lines.atom))
         if not cc[inside].any():
             notes.append(f"{c.name}：強度が 0 になりました．この範囲では検出されていません")
         else:
@@ -486,12 +495,13 @@ def fit_spectrum(x, y, components: list[Component], *, fwhm: float, fwhm_lorentz
             if gain < DETECTION * s2:
                 notes.append(f"{c.name}：この系を除いてもフィットの質がほとんど変わりません．"
                              "検出されたとは言えません")
+            tname = "励起温度" if c.lines.atom else "T_rot"
             if i_rot[k] is not None and not ep[i_rot[k]] < 0.3:
-                notes.append(f"{c.name}：T_rot の誤差が大きく，決まっていません")
+                notes.append(f"{c.name}：{tname} の誤差が大きく，決まっていません")
             if i_vib[k] is not None and not ep[i_vib[k]] < 0.3:
                 notes.append(f"{c.name}：T_vib の誤差が大きく，決まっていません")
             w = c.lines.rotational(tr, c.units) * locs[k][0]
-            if w[c.lines.J_u >= c.lines.J_u.max() - 1].sum() > 2e-3 * w.sum():
+            if not c.lines.atom and w[c.lines.J_u >= c.lines.J_u.max() - 1].sum() > 2e-3 * w.sum():
                 notes.append(f"{c.name}：J の上限（{c.lines.J_u.max():g}）が T_rot に対して不足しています．"
                              "上限を上げてください")
         j += m

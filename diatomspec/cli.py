@@ -12,6 +12,9 @@ from .spectrum import (BandSpec, compute_lines, add_intensities, synthesize,
 
 def compute_rows(cfg: dict, method: str | None = None):
     """Line list without intensities: (molecule, rows)."""
+    from .atoms import atom_rows, is_atom, molecule_stub
+    if is_atom(cfg):                          # atomic lines (NIST ASD)
+        return molecule_stub(cfg), atom_rows(cfg)
     mol = molecule_from_dict(cfg)
     sim = cfg.get("simulation", {})
     rows = []

@@ -59,6 +59,42 @@ def _positive(x, y):
     return x[m], y[m]
 
 
+
+# a colour per graph: the group of settings on the left and the graph on the right
+# that belong together have a frame of the same colour
+# muted tones, readable on the dark and the light theme
+FRAME = {"q": "#7b93b3", "k": "#b59a6e", "f": "#869e86", "x": "#9a8bad", "ratio": "#ad8590"}
+
+
+def tint_group(group, colour, key):
+    """A frame and title of `colour` around a QGroupBox (only this box, not its children)."""
+    group.setObjectName(f"tint_{key}")
+    group.setStyleSheet(
+        f"QGroupBox#tint_{key} {{ border: 1px solid {colour}; border-left: 3px solid {colour}; "
+        f"border-radius: 6px; margin-top: 12px; padding-top: 6px; }}"
+        f"QGroupBox#tint_{key}::title {{ subcontrol-origin: margin; left: 10px; "
+        f"padding: 0 4px; color: {colour}; letter-spacing: 1px; }}")
+    return group
+
+
+def framed(widget, colour, title, key):
+    """widget in a frame of `colour` with a small title on top."""
+    W = QtWidgets
+    box = W.QFrame()
+    box.setObjectName(f"frame_{key}")
+    box.setStyleSheet(f"QFrame#frame_{key} {{ border: 1px solid {colour}; "
+                      f"border-left: 3px solid {colour}; border-radius: 6px; }}")
+    v = W.QVBoxLayout(box)
+    v.setContentsMargins(3, 2, 3, 3)
+    v.setSpacing(1)
+    lab = W.QLabel(title)
+    lab.setStyleSheet(f"color: {colour}; border: none; padding-left: 4px; letter-spacing: 1px;")
+    v.addWidget(lab)
+    v.addWidget(widget, 1)
+    box.title = lab
+    return box
+
+
 class TransportWorker(QtCore.QThread):
     progress = QtCore.Signal(int, int)
     finished_ok = QtCore.Signal(object)
@@ -295,32 +331,40 @@ class TransportPanel(QtCore.QObject):
         for b in (self.hist_save, self.hist_load):
             h.addWidget(b)
         f.addRow(h)
+        f.addRow(self.notes)
+        f.addRow(self.save_btn)
+        f.addRow(self.save_all)
+        gq = tint_group(W.QGroupBox("輸送係数（右の上のグラフ）"), FRAME["q"], "q")
+        f = W.QFormLayout(gq)
         f.addRow(self.crit)
-        f.addRow("上のグラフ", self.quantity)
+        f.addRow("量", self.quantity)
         f.addRow("横軸", self.xaxis)
         f.addRow("固定する E/N", self.x_en)
-        f.addRow(W.QLabel("速度係数（中のグラフ）"))
+        gk = tint_group(W.QGroupBox("速度係数（右の中のグラフ）"), FRAME["k"], "k")
+        f = W.QFormLayout(gk)
         f.addRow(self.procs)
         f.addRow(self.ratio_on)
         f.addRow("分子", self.ratio_a)
         f.addRow("分母", self.ratio_b)
+        gf = tint_group(W.QGroupBox("電子エネルギー分布（右の下のグラフ）"), FRAME["f"], "f")
+        f = W.QFormLayout(gf)
         h = W.QHBoxLayout()
         h.addWidget(self.dist_kind, 1)
         h.addWidget(self.dist_log)
-        f.addRow("分布のグラフ", h)
-        f.addRow("分布の E/N", self.eedf_en)
+        f.addRow("分布", h)
+        f.addRow("E/N", self.eedf_en)
         h = W.QHBoxLayout()
         h.addWidget(self.eedf_even)
         h.addWidget(self.eedf_none)
         f.addRow(h)
-        f.addRow(self.notes)
-        f.addRow(self.save_btn)
-        f.addRow(self.save_all)
+        tint_group(g0, FRAME["x"], "x")
+        g0.setTitle("断面積（右の「断面積」タブ）")
 
         panel = W.QWidget()
         v = W.QVBoxLayout(panel)
-        for g in (g0, g1, g2, g_sw, run_box, g3):
+        for g in (g0, g1, g2, g_sw, run_box, g3, gq, gk, gf):
             v.addWidget(g)
+        self.panel_layout = v          # other panels add their groups after g3
         v.addStretch(1)
         lic = W.QLabel("計算には BOLOS（Py3bolos，GNU LGPL v2）を使っています．"
                        "2項近似で，電離と付着による電子数の時間的な増減を含みます"
@@ -353,16 +397,22 @@ class TransportPanel(QtCore.QObject):
                 p.getAxis(side).enableAutoSIPrefix(False)
             self.legends[p] = p.addLegend(offset=(10, 10))
         split = W.QSplitter(Qt.Orientation.Vertical)
-        for p in (self.q_plot, self.k_plot, self.f_plot):
-            split.addWidget(p)
+        self.frames = {}
+        for key, p, title in (("q", self.q_plot, "輸送係数"), ("k", self.k_plot, "速度係数"),
+                              ("f", self.f_plot, "電子エネルギー分布")):
+            self.frames[key] = framed(p, FRAME[key], title, key)
+            split.addWidget(self.frames[key])
+        self.frames["x"] = framed(self.x_plot, FRAME["x"], "断面積", "x")
         self.view_tabs = W.QTabWidget()
         self.view_tabs.addTab(split, "結果")
-        self.view_tabs.addTab(self.x_plot, "断面積")
+        self.view_tabs.addTab(self.frames["x"], "断面積")
+        self.view_tabs.tabBar().setTabTextColor(1, QtGui.QColor(FRAME["x"]))
         self.dock = W.QDockWidget("電子輸送の結果", self.main)
         self.dock.setObjectName("transport_results")
         self.dock.setWidget(self.view_tabs)
         D = W.QDockWidget.DockWidgetFeature
-        self.dock.setFeatures(D.DockWidgetMovable | D.DockWidgetFloatable | D.DockWidgetClosable)
+        self.dock.setFeatures(D.DockWidgetMovable | D.DockWidgetClosable)
+        self.main.docks.install(self.dock)
         self.main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
         self.dock.hide()
 
@@ -399,6 +449,8 @@ class TransportPanel(QtCore.QObject):
         self.dist_kind.currentIndexChanged.connect(self.draw_eedf)
         self.dist_log.toggled.connect(self.draw_eedf)
         self.save_all.clicked.connect(self.save_folder)
+        from .ratio_gui import RatioPanel
+        self.ratio = RatioPanel(self)
         self.on_sweep_kind()
         self.on_xs_mode()
         self.on_xaxis()
@@ -432,6 +484,8 @@ class TransportPanel(QtCore.QObject):
         self.refresh_issues()
         self.redraw()
         self.draw_cross_sections(switch=False)
+        if getattr(self, "ratio", None) is not None:
+            self.ratio.apply_theme()
 
     def _colour(self, i):
         c = self.main.colors
@@ -698,7 +752,7 @@ class TransportPanel(QtCore.QObject):
         if title:
             p.setTitle("<br>".join(title), color=self.main.colors["faint"], size="8pt")
         if switch:
-            self.view_tabs.setCurrentWidget(self.x_plot)
+            self.view_tabs.setCurrentWidget(self.frames["x"])
             self.show_dock()
 
     # ------------------------------------------------------------ gas

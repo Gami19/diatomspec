@@ -31,7 +31,8 @@ def _path(key: str) -> pathlib.Path:
 
 
 def list_systems() -> list[dict]:
-    """Return [{key, name, molecule, range, axis, validation}] for all systems."""
+    """Return [{key, name, molecule, range, axis, validation, kind}] for all systems:
+    the molecular band systems, then the atomic line lists (kind "atom")."""
     out = []
     for p in sorted(DATA.glob("*.toml")):
         with open(p, "rb") as fh:
@@ -41,8 +42,9 @@ def list_systems() -> list[dict]:
         out.append(dict(key=s.get("key", p.stem), name=s.get("name", c["molecule"]["name"]),
                         molecule=c["molecule"]["name"], range=tuple(sp["range"]),
                         axis=sp.get("axis", "wavelength_air"),
-                        validation=s.get("validation", "")))
-    return out
+                        validation=s.get("validation", ""),
+                        kind="atom" if "atom" in c else "molecule"))
+    return sorted(out, key=lambda d: d["kind"] != "molecule")      # molecules first
 
 
 def load_system(key: str) -> dict:
