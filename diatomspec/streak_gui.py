@@ -129,11 +129,11 @@ class StreakPanel(QtCore.QObject):
         self.image = pg.ImageItem(axisOrder="row-major")
         self.image.setColorMap(pg.colormap.get("inferno"))
         self.img_plot.addItem(self.image)
+        # On the image only the two edges of each range are drawn, so the image stays
+        # readable; the filled bands can be turned on in the settings tab.
         self.t_region = pg.LinearRegionItem(orientation="horizontal",
-                                            brush=pg.mkBrush(110, 180, 255, 40),
                                             pen=pg.mkPen("#6cb2ff", width=1.5))
         self.w_region = pg.LinearRegionItem(orientation="vertical",
-                                            brush=pg.mkBrush(255, 210, 100, 35),
                                             pen=pg.mkPen("#ffd166", width=1.5))
         for r in (self.t_region, self.w_region):
             r.setZValue(10)
@@ -177,6 +177,11 @@ class StreakPanel(QtCore.QObject):
         f = W.QFormLayout(g0)
         f.addRow(self.info)
         f.addRow("色の上限", self.vmax)
+        self.bands = W.QCheckBox("選んだ範囲を画像の上で帯で塗る")
+        self.bands.setToolTip("オフのときは，範囲の両端の線だけを描きます．")
+        self.bands.setChecked(self.main.settings.value("streak_bands", False, type=bool)
+                              if hasattr(self.main, "settings") else False)
+        f.addRow(self.bands)
 
         self.t0, self.t1 = _spin(3, -1e6, 1e6, 0.1), _spin(3, -1e6, 1e6, 0.1)
         self.t_all = W.QPushButton("全時間")
@@ -186,7 +191,7 @@ class StreakPanel(QtCore.QObject):
         h.addWidget(self.t1, 1)
         h.addWidget(self.t_all)
         self.t_note = W.QLabel("この時間の平均スペクトルが「実測とフィット」に入ります．"
-                               "画像の青い帯をドラッグしても選べます．")
+                               "画像の青い線（範囲の両端）をドラッグしても選べます．")
         self.t_note.setWordWrap(True)
         g1 = W.QGroupBox("スペクトルに使う時間")
         f = W.QFormLayout(g1)
@@ -200,7 +205,7 @@ class StreakPanel(QtCore.QObject):
         h.addWidget(W.QLabel("～"))
         h.addWidget(self.w1, 1)
         h.addWidget(self.w_all)
-        g2 = W.QGroupBox("時間変化を見る範囲（黄色の帯）")
+        g2 = W.QGroupBox("時間変化を見る範囲（黄色の線）")
         f = W.QFormLayout(g2)
         f.addRow(h)
 
@@ -287,11 +292,26 @@ class StreakPanel(QtCore.QObject):
         self.t_all.clicked.connect(self.whole_time)
         self.w_all.clicked.connect(self.whole_wavelength)
         self.vmax.valueChanged.connect(self.draw_image)
+        self.bands.toggled.connect(self.show_bands)
+        self.show_bands(self.bands.isChecked(), remember=False)
         self.s_run.clicked.connect(self.run_series)
         self.s_stop.clicked.connect(self.stop_series)
         self.s_save.clicked.connect(self.save_series)
         self.quantity.currentIndexChanged.connect(self.draw_series)
         self.apply_theme()
+
+    BAND_BRUSHES = {"t": (110, 180, 255, 40), "w": (255, 210, 100, 35)}
+
+    def show_bands(self, on, remember=True):
+        """Fill the chosen ranges on the image, or draw only their edges."""
+        for key, r in (("t", self.t_region), ("w", self.w_region)):
+            rgba = self.BAND_BRUSHES[key]
+            r.setBrush(pg.mkBrush(*rgba) if on else pg.mkBrush(0, 0, 0, 0))
+            r.setHoverBrush(pg.mkBrush(*rgba[:3], rgba[3] + 25) if on
+                            else pg.mkBrush(*rgba[:3], 18))
+            r.update()
+        if remember and hasattr(self.main, "settings"):
+            self.main.settings.setValue("streak_bands", bool(on))
 
     def apply_theme(self):
         c = getattr(self.main, "colors", None)

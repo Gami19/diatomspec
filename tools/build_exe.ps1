@@ -1,3 +1,5 @@
+# BOLOS (GNU LGPL v2) is shipped as plain .py files, not inside the archive, so that it
+# can be replaced: _internal/diatomspec/_vendor/bolos/.
 # Build dist\diatomspec-<version>-win64.zip (run from the repository root, in a clean venv with
 #   pip install numpy scipy PySide6-Essentials pyqtgraph pyinstaller )
 param([string]$Python = "python")
@@ -6,7 +8,14 @@ $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Mat
 & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --name diatomspec `
     --paths . --add-data "$PWD/diatomspec/data/systems;diatomspec/data/systems" `
     --add-data "$PWD/diatomspec/data/icon.png;diatomspec/data" --icon "$PWD/tools/icon.ico" `
-    --exclude-module matplotlib --exclude-module tkinter --specpath build tools/gui_main.py
+    --exclude-module matplotlib --exclude-module tkinter `
+    --exclude-module diatomspec._vendor.bolos `
+    --add-data "$PWD/diatomspec/_vendor/bolos/*.py;diatomspec/_vendor/bolos" `
+    --add-data "$PWD/diatomspec/_vendor/bolos/LICENSE.txt;diatomspec/_vendor/bolos" `
+    --add-data "$PWD/diatomspec/_vendor/bolos/ORIGIN.md;diatomspec/_vendor/bolos" `
+    --hidden-import scipy.sparse --hidden-import scipy.sparse.linalg --hidden-import scipy.integrate `
+    --hidden-import scipy.interpolate --hidden-import scipy.constants --hidden-import logging `
+    --specpath build tools/gui_main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $out = "dist/diatomspec"
 Copy-Item LICENSE, README.md $out
