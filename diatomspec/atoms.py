@@ -27,9 +27,10 @@ import pathlib
 from fractions import Fraction
 from types import SimpleNamespace
 
+from .paths import data_dir
 from .spectrum import air_to_vac
 
-DATA = pathlib.Path(__file__).resolve().parent / "data" / "atoms"
+DATA = data_dir() / "atoms"
 INTENSITY = {"boltzmann": "励起温度（ボルツマン分布）", "nist": "NIST の相対強度"}
 
 

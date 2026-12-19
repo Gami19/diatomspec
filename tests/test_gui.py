@@ -955,6 +955,7 @@ class TestTransportTab(unittest.TestCase):
                 win.close()
 
 
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
 class TestRatioPanel(unittest.TestCase):
     def test_ratio_panel(self):
         from diatomspec.streak import Streak
