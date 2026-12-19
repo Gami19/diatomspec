@@ -49,21 +49,33 @@ fi
 
 # Embedded package data (PyInstaller MEIPASS / Frameworks / Resources layouts).
 FOUND_SYSTEMS=0
+FOUND_ATOMS=0
 FOUND_ICON=0
 while IFS= read -r -d '' f; do
   FOUND_SYSTEMS=1
   break
 done < <(find "$APP/Contents" -path "*/diatomspec/data/systems/*.toml" -print0 2>/dev/null)
 while IFS= read -r -d '' f; do
+  FOUND_ATOMS=1
+  break
+done < <(find "$APP/Contents" -path "*/diatomspec/data/atoms/*.csv" -print0 2>/dev/null)
+while IFS= read -r -d '' f; do
   FOUND_ICON=1
   break
 done < <(find "$APP/Contents" -path "*/diatomspec/data/icon.png" -print0 2>/dev/null)
 [[ "$FOUND_SYSTEMS" -eq 1 ]] || fail "embedded data/systems/*.toml not found"
+[[ "$FOUND_ATOMS" -eq 1 ]] || fail "embedded data/atoms/*.csv not found"
 [[ "$FOUND_ICON" -eq 1 ]] || fail "embedded data/icon.png not found"
-# Spot-check a few well-known systems.
+# Spot-check a few well-known systems and atomic line lists.
 for key in N2_SPS OH_AX CN_violet; do
   find "$APP/Contents" -path "*/diatomspec/data/systems/${key}.toml" | grep -q . \
     || fail "missing system ${key}.toml"
+done
+for key in Ar_I H_I He_I; do
+  find "$APP/Contents" -path "*/diatomspec/data/atoms/${key}.csv" | grep -q . \
+    || fail "missing atoms ${key}.csv"
+  find "$APP/Contents" -path "*/diatomspec/data/systems/${key}.toml" | grep -q . \
+    || fail "missing atom system ${key}.toml"
 done
 
 # BOLOS as plain replaceable .py (LGPL v2), not archived into the PYZ.
@@ -115,5 +127,65 @@ print(solver.__file__)
 echo "  imported bolos.solver from ${BOLOS_FILE}"
 [[ "$BOLOS_FILE" == *.py ]] || fail "bolos.solver did not load from a plain .py file"
 [[ "$BOLOS_FILE" == *"/diatomspec/_vendor/bolos/"* ]] || fail "bolos.solver path is not under _vendor/bolos"
+
+# scipy.signal / scipy.ndimage: collected as package trees (extensions on disk).
+echo "Smoke test: scipy.signal / scipy.ndimage present in the bundle"
+for pkg in signal ndimage; do
+  find "$APP/Contents" -path "*/scipy/${pkg}/*" 2>/dev/null | grep -q . \
+    || fail "scipy/${pkg} not found in bundle (hidden-import / collect)"
+  echo "  found scipy/${pkg}/"
+done
+
+# atoms + identify_gui (+ scipy submodules) must be in the PYZ or as collected modules.
+# Host Python cannot import PYZ entries; inspect the archive TOC instead.
+echo "Smoke test: atoms / identify_gui / scipy.signal / scipy.ndimage in PyInstaller archive"
+"$PYTHON" -c "
+import sys
+from pathlib import Path
+
+app = Path(r'''$APP''')
+names = set()
+for pyz in app.rglob('*.pyz'):
+    try:
+        from PyInstaller.archive.readers import ZlibArchiveReader
+        names.update(ZlibArchiveReader(str(pyz)).toc)
+    except Exception as e:
+        print(f'  warning: could not read {pyz}: {e}', file=sys.stderr)
+
+# Collected as loose .py / .pyc outside the PYZ (rare, but accept).
+for p in app.rglob('identify_gui.py*'):
+    names.add('diatomspec.identify_gui')
+for p in app.rglob('atoms.py*'):
+    if 'diatomspec' in p.parts:
+        names.add('diatomspec.atoms')
+
+def present(mod: str) -> bool:
+    if mod in names:
+        return True
+    prefix = mod + '.'
+    return any(n == mod or n.startswith(prefix) for n in names)
+
+required = ('diatomspec.atoms', 'diatomspec.identify_gui')
+optional_pyz = ('scipy.signal', 'scipy.ndimage')  # often only as package dirs (checked above)
+hard = [m for m in required if not present(m)]
+if hard:
+    print('missing from PYZ/collected modules: ' + ', '.join(hard), file=sys.stderr)
+    sys.exit(1)
+for m in required:
+    print(f'  ok (PYZ/collected): {m}')
+for m in optional_pyz:
+    if present(m):
+        print(f'  ok (PYZ/collected): {m}')
+    else:
+        print(f'  ok (package dir): {m}')
+"
+
+# Frozen data layout expected by diatomspec.paths.data_dir() / atoms.DATA.
+echo "Smoke test: frozen data_dir layout (systems + atoms under MEIPASS diatomspec/data)"
+[[ -f "$MEIPASS/diatomspec/data/atoms/Ar_I.csv" ]] \
+  || fail "MEIPASS missing diatomspec/data/atoms/Ar_I.csv"
+[[ -f "$MEIPASS/diatomspec/data/systems/Ar_I.toml" ]] \
+  || fail "MEIPASS missing diatomspec/data/systems/Ar_I.toml"
+echo "  MEIPASS data: $MEIPASS/diatomspec/data"
 
 echo "verify_app: OK ($APP)"
