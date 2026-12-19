@@ -20,7 +20,7 @@ if py.exists():
     out.mkdir(parents=True, exist_ok=True)
     shutil.copy(py, out / "Python_LICENSE.txt")
 lines += [f"Python {sys.version.split()[0]}  PSF-2.0", "",
-          "Qt and PySide6 are used under the GNU LGPL v3 as separate, replaceable DLLs in _internal/PySide6.",
+          "Qt and PySide6 are used under the GNU LGPL v3 as separate, replaceable shared libraries in _internal/PySide6.",
           "Licence texts: LGPL-3.0.txt and GPL-3.0.txt in this folder.",
           "Source code of Qt:      https://download.qt.io/official_releases/qt/",
           "Source code of PySide6: https://download.qt.io/official_releases/QtForPython/", "",

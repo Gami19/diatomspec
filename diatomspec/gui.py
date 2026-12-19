@@ -31,6 +31,7 @@ except ImportError as exc:  # pragma: no cover
 from . import __version__, systems
 from .cli import compute_rows
 from . import calibrate
+from .paths import data_dir
 from .saturation import detect_saturation, detect_saturation_image
 from .streak import is_streak_file, read_streak
 from .fit import (Component, LineArrays, convert_axis, deconvolve, fit_spectrum,
@@ -2478,6 +2479,9 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ work state (session)
     def session_state(self, base) -> dict:
         """Everything needed to continue the work; paths absolute and relative to base."""
+        # Resolve base too: on macOS /var -> /private/var, so an unresolved base
+        # makes os.path.relpath invent ../../../../private/... relatives.
+        base = str(pathlib.Path(base).resolve())
         def ref(path):
             if not path:
                 return None
@@ -2823,9 +2827,18 @@ def main(argv=None, splash=None):
     ap.add_argument("--system", default="N2_SPS", help="built-in band system")
     ap.add_argument("--no-splash", action="store_true", help="起動画面を出さない")
     a = ap.parse_args(argv)
+    # Frozen .app / .exe often start with a non-writable cwd (e.g. "/" on macOS).
+    if getattr(sys, "frozen", False):
+        try:
+            if not os.access(os.getcwd(), os.W_OK):
+                os.chdir(pathlib.Path.home())
+        except OSError:
+            os.chdir(pathlib.Path.home())
+    # HiDPI / Retina: Qt 6 scales automatically; NSHighResolutionCapable is set
+    # in the macOS .app Info.plist by tools/build_app.sh.
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
     app.setStyle("Fusion")
-    icon = pathlib.Path(__file__).with_name("data") / "icon.png"
+    icon = data_dir() / "icon.png"
     if icon.exists():
         app.setWindowIcon(QtGui.QIcon(str(icon)))
     if splash is None and not a.no_splash:

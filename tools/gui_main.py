@@ -1,4 +1,4 @@
-"""Entry point of the Windows executable (see tools/build_exe.ps1).
+"""Entry point of the frozen GUI (tools/build_exe.ps1, tools/build_app.sh).
 
 The start-up screen is shown first; numpy, scipy, pyqtgraph and the GUI are loaded
 behind it."""

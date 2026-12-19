@@ -5,9 +5,9 @@ are loaded (see tools/gui_main.py).
 """
 from __future__ import annotations
 
-import pathlib
-
 from PySide6 import QtCore, QtGui, QtWidgets
+
+from .paths import data_dir
 
 W, H = 460, 250
 BACK, FORE, FAINT, ACCENT = "#1e1f22", "#d0d3d8", "#85888f", "#3b82c4"
@@ -23,7 +23,7 @@ def _pixmap(version: str, ratio: float) -> QtGui.QPixmap:
     p.setPen(QtGui.QPen(QtGui.QColor(ACCENT), 1.5))
     p.setBrush(QtGui.QColor(BACK))
     p.drawRoundedRect(QtCore.QRectF(1, 1, W - 2, H - 2), 14, 14)
-    icon = pathlib.Path(__file__).with_name("data") / "icon.png"
+    icon = data_dir() / "icon.png"
     if icon.exists():
         p.drawPixmap(QtCore.QRect(30, 46, 112, 112), QtGui.QPixmap(str(icon)))
     font = QtGui.QFont("Segoe UI", 26)
