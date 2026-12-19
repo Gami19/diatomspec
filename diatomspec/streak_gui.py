@@ -88,7 +88,7 @@ def doubtful(result):
     return result is None or any(k in n for n in result.notes for k in DOUBT)
 
 
-QUANTITY_NAMES = ((" T_rot (K)", " 回転温度 (K)"), (" T_vib (K)", " 振動温度 (K)"),
+QUANTITY_NAMES = ((" T_rot (K)", " 回転温度 (K)"), (" T_exc (K)", " 励起温度 (K)"), (" T_vib (K)", " 振動温度 (K)"),
                   (" share (%)", " 寄与 (%)"), ("FWHM Gauss", "線幅（ガウス）"),
                   ("FWHM Lorentz", "線幅（ローレンツ）"), ("shift added to x", "波長の補正"),
                   ("residual rms (%)", "残差 rms (%)"), ("R2", "決定係数 R²"),

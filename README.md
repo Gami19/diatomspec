@@ -23,6 +23,8 @@
 | 核スピン | 等核分子の s/a 統計重み（ボソン・フェルミオン） |
 | 出力 | 線リスト CSV、合成スペクトル（Gauss / Lorentz / Voigt、空気波長 / 真空波長 / 波数） |
 | 電子輸送 | 断面積ファイルから、E/N ごとの EEDF、平均エネルギー、移動度、拡散係数、反応速度係数、電離・付着係数（BOLOS、2項近似） |
+| 原子の輝線 | NIST ASD の線データ（18 種の原子・イオン、200～1100 nm）。相対強度は励起温度のボルツマン分布か NIST の相対強度。分子の系と同時にフィットでき、励起温度を求められる |
+| ピークの同定 | 実測のピークを、選んだ候補（原子・分子の発光系）の線・バンドに割り当て（寄与の割合、ずれ、未同定の表示）。グラフにラベル、CSV、検出された系をフィットへ |
 | 強度比から E/N | N₂⁺ FNS(0,0) と N₂ SPS(0,2) の発光強度比と E/N の較正曲線（不確かさの幅つき）、測った強度比・スペクトル・ストリーク像・時系列からの E/N（発光の遅れの補正つき） |
 
 ## インストールと実行
@@ -39,7 +41,7 @@ python -m unittest discover -s tests -t .
 
 ![GUI](docs/gui.png)
 
-**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.7.0-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。起動すると、読み込みの間は小さな起動画面（ロゴ、版、読み込みの状況）が出ます。出したくないときは `diatomspec.exe --no-splash` です。
+**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.8.0-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。起動すると、読み込みの間は小さな起動画面（ロゴ、版、読み込みの状況）が出ます。出したくないときは `diatomspec.exe --no-splash` です。
 
 **Python から使う**（リポジトリのフォルダで）：
 
@@ -402,6 +404,64 @@ python -m diatomspec --system NH_AX --T-rot 3000 --fwhm 0.05 --plot nh.png
 
 ![built-in systems](docs/systems_overview.png)
 
+## 原子の輝線
+
+分子の発光系と同じ一覧（区切り線の下）から、原子とイオンの輝線を選べます。線データは NIST Atomic Spectra Database（A. Kramida, Yu. Ralchenko, J. Reader and NIST ASD Team, https://physics.nist.gov/asd）から、200～1100 nm の線を取得して [diatomspec/data/atoms](diatomspec/data/atoms) にまとめたものです（空気中の波長）。
+
+- **対象**：H I、He I、Ne I、Ar I、Ar II、Kr I、Xe I、N I、N II、O I、O II、C I、C II、Hg I、Na I、Cu I、Fe I、W I。
+- **相対強度**（「発光系」の「相対強度」で切り替え）：
+  - **励起温度（ボルツマン分布）**：I ∝ g_k A_ki ν exp(−E_k/kT_exc)（エネルギー単位。光子数なら ν なし）。A 係数、上準位のエネルギー、統計重みのそろった線だけを使います。「温度」の欄が「励起温度」になります。
+  - **NIST の相対強度**：NIST ASD の Rel. Int. です。測った光源と条件に依存する目安で、温度は効きません。
+- **フィット**：「同時にフィットする発光系」に原子の系を加えると、分子の系と一緒にフィットし、励起温度（T_exc）を求めます。「回転温度を全系で共通にする」は分子の系だけに効きます。
+- **確かめたこと**：よく知られた線（H α 656.28 nm、Ar I 811.53 nm、Na D 589.00 nm、Hg 546.07 nm など）の位置、強度の式、Ar I（9000 K）と N₂ SPS を重ねた合成スペクトルから励起温度と回転温度が 5 % 以内で戻ること（tests/test_atoms.py）。
+- **限界**：
+  - 非平衡のプラズマでは、上準位の分布がボルツマン分布にならないことが多く、強度は目安です。求めた励起温度は、使った線の範囲での見かけの値です。
+  - 線形は装置関数（ガウス・フォークト）だけです。シュタルク広がり（特に H のバルマー線）、自己吸収、共鳴線の飽和は扱いません。
+  - バンドヘッドや分岐比を使う校正（波長軸・感度）には使えません。
+  - データの更新・追加は `python tools/build_atoms.py fetch <フォルダ>` と `build <フォルダ>` で行えます（NIST ASD に問い合わせます）。
+
+## ピークの同定
+
+「実測とフィット」タブの「ピークの同定」で、読み込んだスペクトルのピークがどの原子・分子の発光系の、どの線・バンドから来ているかを調べます。候補はリストでチェックを入れて選びます（「フィットの系を候補に」で、同時にフィットする系をまとめて選べます）。
+
+```python
+from diatomspec import identify
+r = identify.identify(x, y, ["N2_SPS", "N2p_FNS", "Ar_I", "O_I", "H_I"], fwhm=0.3)
+for p in r.peaks:
+    print(p.pos, p.snr, p.best())          # 候補の名前、寄与の割合、線・バンド、ずれ
+identify.save_csv(r, "peaks.csv")
+```
+
+コマンドラインからは `python -m diatomspec.identify spectrum.csv --candidates N2_SPS Ar_I O_I --fwhm 0.3`。
+
+**方法**
+
+1. **ピークを探す**：装置関数の幅のガウスで平滑化したスペクトルで、雑音（3階差分から推定）の S/N 倍（既定 5）を超えるピークを探します。高さは、山と谷の差（prominence）と、局所的な中央値からの高さの小さいほうで判定します。
+2. **候補のモデル**：候補ごとに、装置関数でたたみ込んだスペクトルを作ります。分子は回転温度・振動温度、原子は励起温度を使います。
+3. **当てはめ**：候補のモデルとベースライン（1次）の非負の最小二乗で実測を表します。波長軸の共通のずれは ±2×線幅の範囲で探します。「温度・線幅・波長のずれも合わせる」にすると、検出された系の温度・線幅・ずれを同時フィットで決め直してから、もう一度当てはめます。
+4. **検出の判定**：残差を下げる量がフィットと同じ基準（χ² の改善が 25 以上）を超え、かつ主になるピーク（寄与 50 % 以上）を1本以上持つ候補を「検出」とします。
+5. **割り当て**：各ピークで、当てはめたモデルの中の各候補の寄与の割合を求めます。割合の大きい順に、ピークに最も効いている線（原子）またはバンド（分子）と、候補のモデルのピークからのずれを出します。モデルが高さの半分も説明しないピークは「未同定」です。
+
+**結果**
+
+- 表：ピーク、S/N、候補（寄与）、線・バンド、ずれ。行を選ぶとグラフのその位置に印が出ます。
+- グラフ：同定したピークに、候補ごとの色の破線とラベル。拡大に応じて、重なるラベルは強いピークを優先して間引きます。
+- 「検出された系をフィットの一覧へ」：同定で決めた温度を初期値にして、「同時にフィットする発光系」に加えます。
+- 「CSV に保存」：ピークごとに候補を順位つきで書き出します。
+
+**確かめたこと**（tests/test_identify.py）
+
+- N₂ SPS、Ar I、H I（と O I）を重ね、波長を 0.15 nm ずらして雑音を加えた合成スペクトルで確かめました。囮の候補（Ne I、He I、Kr I、N₂⁺ FNS、OH など）は検出されず、ずれは ±0.01 nm で戻りました。同定したピークはすべて正しい系に割り当てられ、回転温度・励起温度は 5 % 以内でした。
+- 雑音だけの部分を、ピークと誤認しないこと。
+
+**注意**
+
+- 割り当ては、選んだ候補の中での順位です。証明ではありません。候補に入れていない種の線は、未同定になるか、近くの別の線に割り当てられることがあります。
+- 確かめるには、検出された系を同時フィットし、その系から出るはずの他の線・バンドが実測にあるかを見てください。
+- 強度は温度（分子はボルツマン分布、原子は励起温度）に依存します。非平衡の放電では、弱い線の割り当てほど不確かです。
+- 線幅は「計算」タブの半値全幅を初期値に使います。波長軸のずれが探す範囲（±2×線幅）より大きいときは、先に波長軸を校正してください。
+- 実測の飽和した点は使いません。範囲は「計算」タブの範囲です。
+
 ## 文献
 
 使った文献・リンクの一覧と確認状況は [references/README.md](references/README.md) にあります。
@@ -499,6 +559,6 @@ Duo の準位を方式Bの項値に合わせるように、各状態の曲線を
 
 ## 謝辞・ライセンス
 
-MIT License。`diatomspec/wigner.py` の 3j 記号は [Duo](https://github.com/ExoMol/Duo)（S. N. Yurchenko et al., MIT License）の `three_j` を移植したものです。詳細は [LICENSE](LICENSE) を参照してください。
+MIT License。原子の線データ（`diatomspec/data/atoms/`）は NIST Atomic Spectra Database から取得したもので、米国政府の著作物です。利用するときはデータベースを引用してください。`diatomspec/wigner.py` の 3j 記号は [Duo](https://github.com/ExoMol/Duo)（S. N. Yurchenko et al., MIT License）の `three_j` を移植したものです。詳細は [LICENSE](LICENSE) を参照してください。
 
 `diatomspec/_vendor/bolos/` は MIT License の対象外です。[BOLOS](https://github.com/aluque/bolos)（Alejandro Luque）の Python 3 版 [Py3bolos](https://github.com/NamihiraWangLAB/Py3bolos)（1.2.0）を、手を加えずに同梱したもので、GNU Library General Public License v2 に従います（同じフォルダの LICENSE.txt と ORIGIN.md）。Windows 版では `_internal/diatomspec/_vendor/bolos/` に .py ファイルのまま置いてあり、差し替えられます。計算法は G. J. M. Hagelaar and L. C. Pitchford, Plasma Sources Sci. Technol. 14, 722 (2005) によります。

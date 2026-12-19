@@ -1119,3 +1119,100 @@ class TestDocksAndFrames(unittest.TestCase):
             self.assertIn(FRAME["ratio"], tp.ratio.group.styleSheet())
         finally:
             win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestAtomSystems(unittest.TestCase):
+    def test_atom_controls(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = gui.MainWindow("N2_SPS")
+        win.error = lambda title, text: self.fail(text)
+
+        def settle():
+            for _ in range(500):
+                app.processEvents()
+                QtCore.QThread.msleep(10)
+                if win.worker is None and win.lines is not None:
+                    break
+        try:
+            win.show()
+            settle()
+            # molecules, a separator, then atoms
+            keys = [win.system.itemData(i) for i in range(win.system.count())]
+            first_atom = keys.index("Ar_I") if "Ar_I" in keys else -1
+            self.assertGreater(first_atom, keys.index("N2_SPS"))
+            win.system.setCurrentIndex(win.system.findData("Ar_I"))
+            win.on_system()
+            settle()
+            self.assertTrue(win.lines.atom)
+            self.assertFalse(win.form_system.isRowVisible(win.vu))
+            self.assertTrue(win.form_system.isRowVisible(win.atom_int))
+            self.assertFalse(win.form_temp.isRowVisible(win.tvib))
+            self.assertEqual(win.form_temp.labelForField(win.trot).text(), "励起温度")
+            n = len(win.lines)
+            win.atom_int.setCurrentIndex(win.atom_int.findData("nist"))     # recomputed
+            win.lines = None
+            settle()
+            self.assertNotEqual(len(win.lines), n)
+            self.assertFalse(win.trot.isEnabled())
+            # back to a molecule: the usual controls
+            win.system.setCurrentIndex(win.system.findData("N2_SPS"))
+            win.on_system()
+            settle()
+            self.assertTrue(win.form_system.isRowVisible(win.vu))
+            self.assertEqual(win.form_temp.labelForField(win.trot).text(), "回転温度")
+            self.assertTrue(win.trot.isEnabled())
+        finally:
+            win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestIdentifyPanel(unittest.TestCase):
+    def test_identify_and_hand_over(self):
+        from diatomspec import fit
+        from diatomspec.spectrum import convolve_lines
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        c = fit.system_component("Ar_I")
+        x, y = convolve_lines(c.lines.pos["wavelength_air"], c.lines.intensity("emission", 9000.0),
+                              740, 860, 0.05, "gaussian", 0.3)
+        y = y / y.max() + 0.01 + 0.002 * np.random.default_rng(0).standard_normal(len(x))
+        win = gui.MainWindow("N2_SPS")
+        win.error = lambda title, text: self.fail(text)
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d) / "ar.csv"
+            np.savetxt(p, np.c_[x, y], delimiter=",")
+            try:
+                win.show()
+                win.load_measured(str(p), fit_range=True)
+                win.fwhm.set(0.3)
+                panel = win.ident
+                panel.refine.setChecked(False)
+                panel.set_checked(["Ar_I", "Ne_I", "Kr_I"])
+                self.assertEqual(sorted(panel.checked()), ["Ar_I", "Kr_I", "Ne_I"])
+                panel.cand_filter.setText("原子")              # molecules hidden
+                hidden = [panel.cands.item(i).isHidden() for i in range(panel.cands.count())
+                          if panel.cands.item(i).data(QtCore.Qt.ItemDataRole.UserRole) == "N2_SPS"]
+                self.assertEqual(hidden, [True])
+                panel.cand_filter.setText("")
+                panel.run()
+                for _ in range(3000):
+                    app.processEvents()
+                    QtCore.QThread.msleep(10)
+                    if panel.worker is None and panel.result is not None:
+                        break
+                r = panel.result
+                self.assertIsNotNone(r)
+                self.assertEqual([c.key for c in r.candidates if c.detected], ["Ar_I"])
+                self.assertGreater(panel.table.rowCount(), 10)
+                self.assertTrue(panel.marks)                    # labels on the plot
+                self.assertTrue(panel.save_btn.isEnabled())
+                n = len(win.parts)
+                panel.add_to_fit()
+                self.assertEqual([q["name"] for q in win.parts[n:]], ["Ar_I"])
+                panel.add_to_fit()                              # not twice
+                self.assertEqual(len(win.parts), n + 1)
+                win.clear_measured()
+                self.assertIsNone(panel.result)
+                self.assertFalse(panel.marks)
+            finally:
+                win.close()

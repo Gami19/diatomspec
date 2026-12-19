@@ -374,7 +374,13 @@ def _fit_lamp(x, y, lines, search, sat):
 
 # ---------------------------------------------------------------- bands
 def _components(systems):
-    return [system_component(s, vib="free") if isinstance(s, str) else s for s in systems]
+    """Molecular systems only: the calibrations use band heads and branching ratios of
+    bands (atomic line lists have neither)."""
+    comps = [system_component(s, vib="free") if isinstance(s, str) else s for s in systems]
+    comps = [c for c in comps if not c.lines.atom]
+    if not comps:
+        raise ValueError("バンドを使う校正には分子の発光系が必要です（原子の線は使えません）")
+    return comps
 
 
 class _Bands:
