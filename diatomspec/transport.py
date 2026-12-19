@@ -160,14 +160,28 @@ class TransportResult:
                 ("eta_n", "付着係数 η/N", "m²", self.eta_n),
                 ("net_ionization", "実効電離係数 (α−η)/N", "m²", self.net_ionization)]
 
+    # (alpha - eta)/N below this (m^2) is numerical noise of the far EEDF tail
+    NOISE_TOWNSEND = 1e-30
+
     def critical_en(self):
-        """E/N (Td) where (alpha - eta)/N changes sign upwards, or None."""
+        """E/N (Td) where (alpha - eta)/N turns positive for good: the last upward
+        sign change, above which it stays positive.  Sign changes where alpha/N and
+        eta/N are both below NOISE_TOWNSEND (the far tail of the EEDF at low E/N,
+        where the values are noise) are ignored.  None if there is none."""
         d = self.net_ionization
-        for i in range(1, len(d)):
-            if np.isfinite(d[i - 1]) and np.isfinite(d[i]) and d[i - 1] < 0 <= d[i]:
-                x0, x1 = self.en[i - 1], self.en[i]
-                return float(x0 + (x1 - x0) * (-d[i - 1]) / (d[i] - d[i - 1]))
-        return None
+        big = np.maximum(np.abs(self.alpha_n), np.abs(self.eta_n)) >= self.NOISE_TOWNSEND
+        ok = np.isfinite(d) & big
+        idx = np.flatnonzero(ok)
+        if len(idx) < 2:
+            return None
+        found = None
+        for i0, i1 in zip(idx[:-1], idx[1:]):
+            if d[i0] < 0 <= d[i1]:
+                x0, x1 = np.log(self.en[i0]), np.log(self.en[i1])
+                found = float(np.exp(x0 + (x1 - x0) * (-d[i0]) / (d[i1] - d[i0])))
+            elif d[i0] >= 0 > d[i1]:
+                found = None                  # negative again above: not this one
+        return found
 
 
 class _Notes(logging.Handler):

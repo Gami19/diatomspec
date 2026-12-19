@@ -117,6 +117,24 @@ def scale_to(measured, model):
 SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv", ".dac")
 
 
+def link_x(a, b):
+    """Keep the x ranges of two plots equal (both ways)."""
+    busy = []
+
+    def follow(src, dst):
+        def go(_, rng):
+            if busy:
+                return
+            busy.append(1)
+            try:
+                dst.setXRange(*rng, padding=0)
+            finally:
+                busy.clear()
+        return go
+    a.getViewBox().sigXRangeChanged.connect(follow(a, b))
+    b.getViewBox().sigXRangeChanged.connect(follow(b, a))
+
+
 def on_axis(data, unit, cal, axis, shift, index=False):
     """Measured (x, y) as read -> positions on axis, calibrated, with the manual shift,
     sorted. index: also the indices of the points in the data as read."""
@@ -405,6 +423,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.again = False
         self.x = self.y = self.inten = np.zeros(0)
         self.settings = QtCore.QSettings("diatomspec", "gui")
+        from .dockbar import DockManager
+        self.docks = DockManager(self)        # result docks: full window and back
         self.timer = self._timer(30, self.redraw)
         self.table_timer = self._timer(250, self.update_table)
         self._build_controls()
@@ -479,6 +499,13 @@ class MainWindow(QtWidgets.QMainWindow):
         rng.addWidget(self.lo, 1)
         rng.addWidget(W.QLabel("〜"))
         rng.addWidget(self.hi, 1)
+        self.fit_range_btn = W.QPushButton("実測に合わせる")
+        self.fit_range_btn.setToolTip("計算の範囲を，読み込んだ実測スペクトルの範囲"
+                                      "（今の横軸，校正とずれの補正のあと）に合わせます．")
+        self.fit_range_btn.setEnabled(False)
+        self.fit_range_auto = W.QCheckBox("実測を読み込んだら範囲を自動で合わせる")
+        self.fit_range_auto.setChecked(
+            str(self.settings.value("fit_range_on_load", "true")).lower() == "true")
         self.profile = combo(PROFILES)
         self.fwhm = ValueSlider(0.001, 100, 0.1, decimals=4, step=0.01)
         self.fwhm_l = ValueSlider(0.001, 100, 0.02, decimals=4, step=0.01)
@@ -486,6 +513,8 @@ class MainWindow(QtWidgets.QMainWindow):
         f = W.QFormLayout(g3)
         f.addRow("横軸", self.axis_box)
         f.addRow("範囲", rng)
+        f.addRow("", self.fit_range_btn)
+        f.addRow("", self.fit_range_auto)
         f.addRow("線形", self.profile)
         f.addRow("半値全幅", self.fwhm)
         f.addRow("ローレンツ幅", self.fwhm_l)
@@ -759,6 +788,9 @@ class MainWindow(QtWidgets.QMainWindow):
             s.changed.connect(self.schedule)
         for w in (self.lo, self.hi):
             w.valueChanged.connect(self.on_range)
+        self.fit_range_btn.clicked.connect(self.fit_range_to_measured)
+        self.fit_range_auto.toggled.connect(
+            lambda on: self.settings.setValue("fit_range_on_load", "true" if on else "false"))
         self.shift.valueChanged.connect(self.schedule)
         self.meas_axis.currentIndexChanged.connect(self.schedule)
         self.sat_mode.currentIndexChanged.connect(self.update_saturation)
@@ -820,7 +852,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resid = pg.PlotWidget()
         self.resid.showGrid(x=True, y=True, alpha=0.15)
         self.resid.setLabel("left", "実測−計算")
-        self.resid.setXLink(self.plot)
+        # the same x range as the spectrum.  Not setXLink: that lines the two views up by
+        # their positions on the screen, which goes wrong when the residual plot is
+        # shown after it was hidden (its geometry is stale) or with display scaling.
+        link_x(self.plot, self.resid)
+        self.resid.getViewBox().enableAutoRange(x=False)     # x follows the spectrum only
         self.zero = self.resid.addLine(y=0)
         self.c_resid = self.resid.plot()
         for p in (self.plot, self.resid):
@@ -1107,6 +1143,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.auto_range = False
         self.schedule()
         self.reset_view()
+
+    def fit_range_to_measured(self, *_):
+        """Set the computed range to the range of the measured spectrum on the current
+        axis (calibrated, with the manual shift).  False if there is none."""
+        if self.measured is None:
+            return False
+        x, _ = self.measured_on_axis()
+        x = x[np.isfinite(x)]
+        if len(x) < 2 or not x.max() > x.min():
+            return False
+        for w, v in ((self.lo, float(x.min())), (self.hi, float(x.max()))):
+            with QtCore.QSignalBlocker(w):
+                w.setValue(v)
+        self.on_range()
+        self.statusBar().showMessage(
+            f"計算の範囲を実測に合わせました：{self.lo.value():g}～{self.hi.value():g}")
+        return True
 
     def on_axis(self, *_):
         """Convert range and widths to the new axis."""
@@ -1406,6 +1459,7 @@ class MainWindow(QtWidgets.QMainWindow):
         band = r.model - r.baseline
         top = band[r.used].max() or 1.0
         self.resid.show()
+        self.resid.setXRange(*self.plot.viewRange()[0], padding=0)
         self.legend.removeItem(self.c_meas)
         self.legend.addItem(self.c_meas, "実測")
         self.c_meas.setData(x, (r.y - r.baseline) / top)
@@ -1432,6 +1486,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def draw_measured(self):
         self.resid.setVisible(self.measured is not None)
+        self.resid.setXRange(*self.plot.viewRange()[0], padding=0)
         self.legend.removeItem(self.c_meas)
         self.c_meas.setData([], [])
         self.c_resid.setData([], [])
@@ -2628,7 +2683,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.sat_level.setValue(float(m.get("saturation_level", self.sat_level.value())))
         f = find(m.get("file"), "実測スペクトル")
         if f:
-            self.load_measured(str(f), m.get("streak"))
+            self.load_measured(str(f), m.get("streak"), fit_range=False)   # keep the saved range
         else:
             self.clear_measured()
         # ---- calibration
@@ -2711,8 +2766,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if p:
             self.load_measured(p)
 
-    def load_measured(self, path, streak=None):
-        """streak: settings of the streak window to restore (time range, series)."""
+    def load_measured(self, path, streak=None, fit_range=None):
+        """streak: settings of the streak window to restore (time range, series).
+        fit_range: set the computed range to the data (None: as the check box says)."""
         try:
             if is_streak_file(path):
                 s = read_streak(path)
@@ -2743,14 +2799,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tabs.setCurrentWidget(self.streak_win.settings_tab)
         self.mark_loaded()
         self.meas_clear.setEnabled(True)
+        self.fit_range_btn.setEnabled(True)
         self.fit_result = None
         self.sharp_btn.setChecked(False)
         self.update_saturation()
+        if self.fit_range_auto.isChecked() if fit_range is None else fit_range:
+            self.fit_range_to_measured()
         self.redraw()
 
     def clear_measured(self, *_):
         self.measured = self.fit_result = None
         self.meas_path = None
+        self.fit_range_btn.setEnabled(False)
         if self.streak is not None:
             self.streak_win.stop_series()
             self.streak_win.hide()

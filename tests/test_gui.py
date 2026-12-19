@@ -772,7 +772,7 @@ class TestTransportTab(unittest.TestCase):
                 # the cross sections of the selected rows
                 tp.procs_table.selectRow(2)
                 self.assertEqual(curves(tp.x_plot), 1)
-                self.assertIs(tp.view_tabs.currentWidget(), tp.x_plot)
+                self.assertIs(tp.view_tabs.currentWidget(), tp.frames["x"])
                 # other ways to choose what the cross-section plot shows
                 tp.xs_mode.setCurrentIndex(tp.xs_mode.findData("species"))
                 tp.xs_species.setCurrentText("Y")
@@ -930,3 +930,192 @@ class TestTransportTab(unittest.TestCase):
                 self.assertEqual(errors[2:], [])
             finally:
                 win.close()
+
+
+class TestRatioPanel(unittest.TestCase):
+    def test_ratio_panel(self):
+        from diatomspec.streak import Streak
+        from tests.test_ratio_en import toy_air
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        with tempfile.TemporaryDirectory() as d:
+            win = gui.MainWindow("N2_SPS")
+            errors = []
+            win.error = lambda title, text: errors.append(text)
+            tp, rp = win.transport, win.transport.ratio
+            try:
+                win.show()
+                self.assertFalse(rp.compute())           # nothing computed yet
+                self.assertEqual(len(errors), 1)
+                self.assertTrue(tp.load_cross_sections(toy_air(d)))
+                tp.set_mixture({"N2": 0.8, "O2": 0.2})
+                tp.en_lo.setValue(80)
+                tp.en_hi.setValue(3000)
+                tp.en_n.setValue(12)
+                tp.run()
+                TestTransportTab.wait_for(app, tp, 1)
+                self.assertTrue(rp.compute())
+                self.assertIs(tp.view_tabs.currentWidget(), rp.view)
+                cal = rp.cal
+                self.assertIn("フランク・コンドン", rp.cal_info.text())
+                self.assertGreaterEqual(len(rp.cal_plot.listDataItems()), 3)
+                # a measured ratio
+                rp.ratio_in.setText(f"{cal.R[5]:.10g} 1e-9")
+                out = rp.from_ratio()
+                self.assertAlmostEqual(out[0][1] / cal.en[5], 1, delta=1e-6)
+                self.assertTrue(np.isnan(out[1][1]))
+                self.assertIn("範囲", rp.ratio_out.text())
+                # the loaded spectrum
+                x = np.linspace(375, 395, 2001)
+                r0 = cal.R[6]
+                y = 5 + r0 * 100 * np.exp(-((x - 391.1) / 0.2) ** 2) \
+                    + 100 * np.exp(-((x - 380.1) / 0.2) ** 2)
+                win.measured = (x, y)
+                self.assertAlmostEqual(rp.from_spectrum() / r0, 1, delta=0.02)
+                # a streak image: the same spectrum in every row, weaker early on
+                t = np.linspace(0, 20, 81)
+                rows = np.array([(1 - np.exp(-tt / 3)) * y for tt in t])
+                win.streak = Streak(x, t, rows, name="toy")
+                rp.correct.setChecked(False)
+                self.assertTrue(rp.from_streak())
+                tt, r, mid, lo, hi, unit, _ = rp.series
+                self.assertEqual(len(tt), 81)
+                self.assertAlmostEqual(np.nanmedian(mid[10:]) / cal.en[6], 1, delta=0.03)
+                self.assertGreater(len(rp.en_plot.listDataItems()), 0)
+                # a CSV time series, with the correction
+                q = pathlib.Path(d) / "s.csv"
+                q.write_text("t (ns),FNS,SPS\n" + "\n".join(
+                    f"{a},{r0 * b},{b}" for a, b in zip(range(40), np.linspace(1, 2, 40))),
+                    encoding="utf-8")
+                rp.correct.setChecked(True)
+                self.assertTrue(rp.from_csv(path=str(q)))
+                self.assertEqual(rp.series[5], "ns")
+                # cross sections of single levels: used for the rates only
+                from tests.test_ratio_en import toy_levels
+                before = rp.cal.R.copy()
+                self.assertTrue(rp.load_levels(str(toy_levels(d))))
+                self.assertIn("EEDF から計算", rp.cal_info.text())
+                self.assertFalse(np.allclose(rp.cal.R, before))
+                rp.clear_levels()
+                np.testing.assert_allclose(rp.cal.R, before)
+                # the constants
+                from diatomspec.ratio_gui import ConstantsDialog
+                dlg = ConstantsDialog(rp.constants, win)
+                self.assertEqual([c.key for c in dlg.constants()], [c.key for c in rp.constants])
+                dlg.table.item(0, 2).setText("1e9")             # outside its range
+                with self.assertRaises(ValueError):
+                    dlg.constants()
+                dlg.close()
+                # saving
+                self.assertTrue(pathlib.Path(rp.save_calibration(path=str(pathlib.Path(d) / "c.csv"))).exists())
+                self.assertTrue(pathlib.Path(rp.save_series_csv(path=str(pathlib.Path(d) / "e.csv"))).exists())
+                self.assertEqual(errors[1:], [])
+            finally:
+                win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestRangeAndResidual(unittest.TestCase):
+    def test_fit_range_and_residual_axis(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = gui.MainWindow("N2_SPS")
+        win.error = lambda title, text: self.fail(text)
+
+        def settle():
+            for _ in range(400):
+                app.processEvents()
+                QtCore.QThread.msleep(10)
+                if win.worker is None:
+                    break
+            for _ in range(20):
+                app.processEvents()
+        try:
+            win.resize(1200, 800)
+            win.show()
+            settle()
+            self.assertFalse(win.fit_range_btn.isEnabled())
+            with tempfile.TemporaryDirectory() as d:
+                p = pathlib.Path(d) / "m.csv"
+                x = np.linspace(355.0, 410.0, 1101)
+                y = 1 + np.exp(-((x - 380.4) / 0.3) ** 2)
+                p.write_text("\n".join(f"{a},{b}" for a, b in zip(x, y)), encoding="utf-8")
+                win.lo.setValue(300)
+                win.hi.setValue(450)
+                win.load_measured(str(p), fit_range=False)     # range kept
+                self.assertEqual((win.lo.value(), win.hi.value()), (300, 450))
+                self.assertTrue(win.fit_range_btn.isEnabled())
+                win.fit_range_btn.click()                       # the button
+                self.assertAlmostEqual(win.lo.value(), 355.0, places=3)
+                self.assertAlmostEqual(win.hi.value(), 410.0, places=3)
+                win.lo.setValue(300)
+                win.load_measured(str(p), fit_range=True)       # on loading
+                self.assertAlmostEqual(win.lo.value(), 355.0, places=3)
+                settle()
+                # the residual plot shows the same wavelengths as the spectrum
+                self.assertTrue(win.resid.isVisible())
+                np.testing.assert_allclose(win.resid.viewRange()[0], win.plot.viewRange()[0])
+                win.plot.setXRange(370, 390, padding=0)
+                np.testing.assert_allclose(win.resid.viewRange()[0], [370, 390])
+                win.resid.setXRange(360, 380, padding=0)
+                np.testing.assert_allclose(win.plot.viewRange()[0], [360, 380])
+                # and at the same place on the screen
+                pa = win.plot.getViewBox().mapViewToScene(QtCore.QPointF(375, 0))
+                pb = win.resid.getViewBox().mapViewToScene(QtCore.QPointF(375, 0))
+                ga = win.plot.mapToGlobal(win.plot.mapFromScene(pa)).x()
+                gb = win.resid.mapToGlobal(win.resid.mapFromScene(pb)).x()
+                self.assertLessEqual(abs(ga - gb), 2)
+                win.clear_measured()
+                self.assertFalse(win.fit_range_btn.isEnabled())
+        finally:
+            win.close()
+
+
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
+class TestDocksAndFrames(unittest.TestCase):
+    def test_full_window_and_frames(self):
+        app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = gui.MainWindow("N2_SPS")
+        win.error = lambda title, text: self.fail(text)
+        tp, sw = win.transport, win.streak_win
+        D = QtWidgets.QDockWidget.DockWidgetFeature
+        try:
+            win.resize(1200, 800)
+            win.show()
+            tp.set_focus(False, remember=False)
+            # no detaching
+            for d in (tp.dock, sw.image_dock, sw.side_dock):
+                self.assertFalse(d.features() & D.DockWidgetFloatable)
+                self.assertIsInstance(d.titleBarWidget(), gui.DockTitle if hasattr(gui, "DockTitle")
+                                      else QtWidgets.QWidget)
+            settings = win.findChild(QtWidgets.QDockWidget, "settings")
+            tp.show_dock()
+            app.processEvents()
+            title = tp.dock.titleBarWidget()
+            self.assertEqual(title.full.text(), "全画面")
+            title.full.click()                                  # the dock fills the window
+            app.processEvents()
+            self.assertTrue(win.docks.is_full(tp.dock))
+            self.assertFalse(settings.isVisible())
+            self.assertFalse(win.centralWidget().isVisible())
+            self.assertEqual(title.full.text(), "元に戻す")
+            title.full.click()                                  # and back
+            app.processEvents()
+            self.assertFalse(win.docks.is_full())
+            self.assertTrue(settings.isVisible())
+            self.assertTrue(win.centralWidget().isVisible())
+            self.assertTrue(tp.dock.isVisible())
+            win.docks.maximize(tp.dock)                          # Esc, or closing it, also restores
+            tp.dock.close()
+            for _ in range(5):
+                app.processEvents()
+            self.assertFalse(win.docks.is_full())
+            self.assertTrue(settings.isVisible())
+            # coloured frames: the same colour left and right
+            from diatomspec.transport_gui import FRAME
+            for key in ("q", "k", "f", "x"):
+                g = tp.settings_tab.widget().findChild(QtWidgets.QGroupBox, f"tint_{key}")
+                self.assertIsNotNone(g, key)
+                self.assertIn(FRAME[key], g.styleSheet())
+                self.assertIn(FRAME[key], tp.frames[key].styleSheet())
+            self.assertIn(FRAME["ratio"], tp.ratio.group.styleSheet())
+        finally:
+            win.close()

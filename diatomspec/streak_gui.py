@@ -275,7 +275,8 @@ class StreakPanel(QtCore.QObject):
         self.side_dock.setObjectName("streak_results")
         for d, w in ((self.image_dock, self.img_plot), (self.side_dock, right)):
             d.setWidget(w)
-            d.setFeatures(D.DockWidgetMovable | D.DockWidgetFloatable | D.DockWidgetClosable)
+            d.setFeatures(D.DockWidgetMovable | D.DockWidgetClosable)
+            self.main.docks.install(d)
             d.hide()
         self.main.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, self.image_dock)
         self.main.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.side_dock)
