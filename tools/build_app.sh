@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Build dist/diatomspec-<version>-macos-arm64.zip (run from the repository root,
 # in a clean venv with:  pip install numpy scipy PySide6-Essentials pyqtgraph pyinstaller )
+#
+# BOLOS (GNU LGPL v2) is shipped as plain .py files, not inside the archive, so that it
+# can be replaced: Contents/.../diatomspec/_vendor/bolos/  (same layout as Windows
+# _internal/diatomspec/_vendor/bolos/; see tools/build_exe.ps1).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +29,7 @@ APP="${ROOT}/dist/diatomspec.app"
 STAGE="${ROOT}/dist/diatomspec"
 ZIP="${ROOT}/dist/diatomspec-${VERSION}-macos-arm64.zip"
 ICON_PNG="${ROOT}/diatomspec/data/icon.png"
+BOLOS="${ROOT}/diatomspec/_vendor/bolos"
 
 rm -rf "$ICONSET" "$ICNS" "$APP" "$STAGE" "$ZIP"
 mkdir -p "$BUILD_DIR" "$ICONSET"
@@ -41,6 +46,13 @@ for base in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$ICNS"
 
+# Plain replaceable BOLOS sources (LGPL v2); expand globs for macOS --add-data.
+ADD_BOLOS=()
+for f in "$BOLOS"/*.py "$BOLOS/LICENSE.txt" "$BOLOS/ORIGIN.md"; do
+  [[ -f "$f" ]] || { echo "missing BOLOS file: $f" >&2; exit 1; }
+  ADD_BOLOS+=(--add-data "${f}:diatomspec/_vendor/bolos")
+done
+
 # PyInstaller: macOS uses ":" as the --add-data separator (";" on Windows).
 "$PYTHON" -m PyInstaller --noconfirm --clean --windowed --onedir \
   --name diatomspec \
@@ -52,6 +64,14 @@ iconutil -c icns "$ICONSET" -o "$ICNS"
   --icon "$ICNS" \
   --exclude-module matplotlib \
   --exclude-module tkinter \
+  --exclude-module diatomspec._vendor.bolos \
+  "${ADD_BOLOS[@]}" \
+  --hidden-import scipy.sparse \
+  --hidden-import scipy.sparse.linalg \
+  --hidden-import scipy.integrate \
+  --hidden-import scipy.interpolate \
+  --hidden-import scipy.constants \
+  --hidden-import logging \
   --specpath build \
   tools/gui_main.py
 

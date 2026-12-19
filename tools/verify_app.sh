@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate a diatomspec.app bundle (structure, Info.plist, data, signature, smoke test).
+# Validate a diatomspec.app bundle (structure, Info.plist, data, BOLOS, signature, smoke test).
 # Usage: tools/verify_app.sh [path/to/diatomspec.app]
 set -euo pipefail
 
@@ -66,6 +66,20 @@ for key in N2_SPS OH_AX CN_violet; do
     || fail "missing system ${key}.toml"
 done
 
+# BOLOS as plain replaceable .py (LGPL v2), not archived into the PYZ.
+BOLOS_DIR=""
+while IFS= read -r -d '' d; do
+  BOLOS_DIR="$d"
+  break
+done < <(find "$APP/Contents" -type d -path "*/diatomspec/_vendor/bolos" -print0 2>/dev/null)
+[[ -n "$BOLOS_DIR" ]] || fail "diatomspec/_vendor/bolos/ not found in bundle"
+for need in __init__.py grid.py parser.py process.py solver.py target.py LICENSE.txt ORIGIN.md; do
+  [[ -f "${BOLOS_DIR}/${need}" ]] || fail "missing plain BOLOS file: ${need}"
+done
+# Ensure they are plain source (not only inside a .pyc-only tree).
+[[ -s "${BOLOS_DIR}/solver.py" ]] || fail "BOLOS solver.py is empty"
+echo "  BOLOS plain sources: ${BOLOS_DIR}"
+
 echo "Verifying ad-hoc code signature..."
 codesign --verify --deep --strict "$APP"
 codesign -dv --verbose=2 "$APP" 2>&1 | head -20
@@ -74,5 +88,32 @@ codesign -dv --verbose=2 "$APP" 2>&1 | head -20
 echo "Smoke test: $(basename "$BIN") --help"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 "$BIN" --help >/dev/null
+
+# Import BOLOS from the plain .py files in the frozen MEIPASS layout (LGPL replaceability).
+echo "Smoke test: import diatomspec._vendor.bolos from plain .py in the bundle"
+MEIPASS=""
+for cand in \
+  "$APP/Contents/Frameworks" \
+  "$APP/Contents/Resources" \
+  "$APP/Contents/MacOS" \
+  "$(dirname "$BIN")" \
+  "$(dirname "$BIN")/_internal"
+do
+  if [[ -f "$cand/diatomspec/_vendor/bolos/solver.py" ]]; then
+    MEIPASS="$cand"
+    break
+  fi
+done
+[[ -n "$MEIPASS" ]] || fail "could not locate MEIPASS with plain bolos/.py"
+PYTHON="${PYTHON:-python3}"
+BOLOS_FILE="$("$PYTHON" -c "
+import sys
+sys.path.insert(0, r'''$MEIPASS''')
+from diatomspec._vendor.bolos import solver
+print(solver.__file__)
+")"
+echo "  imported bolos.solver from ${BOLOS_FILE}"
+[[ "$BOLOS_FILE" == *.py ]] || fail "bolos.solver did not load from a plain .py file"
+[[ "$BOLOS_FILE" == *"/diatomspec/_vendor/bolos/"* ]] || fail "bolos.solver path is not under _vendor/bolos"
 
 echo "verify_app: OK ($APP)"

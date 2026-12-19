@@ -50,9 +50,9 @@ bash tools/verify_app.sh
 
 `tools/build_app.sh` reads the version from `pyproject.toml`, builds a `.icns` from `icon.png`, runs PyInstaller (`--windowed --onedir`), ad-hoc signs the bundle (`codesign --sign -`), then packs the zip with `ditto`.
 
-Windows 向けの `tools/build_exe.ps1` と同じく、`matplotlib` / `tkinter` は除外し、`diatomspec/data/systems` と `icon.png` を同梱します。
+Windows 向けの `tools/build_exe.ps1` と同じく、`matplotlib` / `tkinter` は除外し、`diatomspec/data/systems` と `icon.png` を同梱します。BOLOS（GNU LGPL v2）はアーカイブに埋めず、差し替え可能な素の `.py`（および `LICENSE.txt` / `ORIGIN.md`）として `diatomspec/_vendor/bolos/` に置きます。
 
-Same as `tools/build_exe.ps1` on Windows: `matplotlib` / `tkinter` are excluded, and `diatomspec/data/systems` plus `icon.png` are bundled.
+Same as `tools/build_exe.ps1` on Windows: `matplotlib` / `tkinter` are excluded, and `diatomspec/data/systems` plus `icon.png` are bundled. BOLOS (GNU LGPL v2) is shipped as plain replaceable `.py` files (plus `LICENSE.txt` / `ORIGIN.md`) under `diatomspec/_vendor/bolos/`, not inside the PyInstaller archive.
 
 ## 初回起動（Gatekeeper） / First launch (Gatekeeper)
 

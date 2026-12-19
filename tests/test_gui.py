@@ -728,6 +728,7 @@ class TestSplash(unittest.TestCase):
             s.close()
 
 
+@unittest.skipIf(gui is None, "PySide6 / pyqtgraph not installed")
 class TestTransportTab(unittest.TestCase):
     @staticmethod
     def wait_for(app, tp, n):
