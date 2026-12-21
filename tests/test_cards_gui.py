@@ -52,15 +52,15 @@ class TestCardWindow(CardFolder):
         card = next(q for q in w.cards if q.info["key"] == "N2_SPS")
         card.use.setChecked(False)
         self.app.processEvents()
-        for keys in (self.keys(win.system), self.keys(win.part_box),
-                     [i.data(QtCore.Qt.ItemDataRole.UserRole) for i in win.ident.items()]):
+        from diatomspec.picker import SystemPicker
+        for keys in (self.keys(win.system), SystemPicker(win, "", checked=[]).infos):
             self.assertNotIn("N2_SPS", keys)
             self.assertIn("OH_AX", keys)
         self.assertEqual(win.ident.checked(), ["Ar_I"])
         # the system of the calculation stays until another one is chosen
         w.set_enabled(["OH_AX"], False)
         self.assertEqual(win.system.currentData(), "OH_AX")
-        self.assertNotIn("OH_AX", self.keys(win.part_box))
+        self.assertNotIn("OH_AX", SystemPicker(win, "", checked=[]).infos)
         w.show_box.setCurrentIndex(w.show_box.findData("off"))
         self.assertEqual(sorted(w.shown()), ["N2_SPS", "OH_AX"])
         w.open_card("N2_SPS")                              # opening it needs no switch
@@ -74,8 +74,7 @@ class TestCardWindow(CardFolder):
         w.search.setText("")
         w.off_btn.click()
         self.assertEqual(self.keys(win.system), ["N2_SPS"])
-        self.assertEqual(self.keys(win.part_box), [])
-        self.assertFalse(win.part_add.isEnabled())
+        self.assertEqual(list(SystemPicker(win, "", checked=[]).infos), [])
         self.assertEqual(self.window().system.currentData(), "N2_SPS")
         cards.set_enabled(["CO_Angstrom"], True)
         self.assertEqual(self.window().system.currentData(), "CO_Angstrom")
@@ -128,7 +127,7 @@ class TestCardWindow(CardFolder):
         self.assertEqual(win.system.currentData(), "user-Ar_lamp_2")
         self.assertEqual(len(win.lines), 4)
         self.assertEqual(win.ident.checked(), ["user-Ar_lamp_2"])
-        win.add_part() if win.part_box.currentData() == key else win.add_current()
+        win.add_part("user-Ar_lamp_2")
         # a deleted card goes on as data of the window
         cards.delete("user-Ar_lamp_2")
         w.changed()
@@ -177,6 +176,107 @@ class TestCardWindow(CardFolder):
             self.assertEqual(len(w2.lines), 3)
             self.assertEqual(w2.atom_int.currentData(), "nist")
         self.assertEqual(self.errors, [])
+
+    def wait(self, e):
+        """Until the editor has calculated what is in it."""
+        self.app.processEvents()
+        for _ in range(3000):
+            if not e.timer.isActive() and e.worker is None:
+                return
+            self.app.processEvents()
+            QtCore.QThread.msleep(10)
+        self.fail("the editor does not finish")
+
+    def test_molecule_editor(self):
+        from tests.test_molcards import CO
+        win = self.window("Hg_I")
+        win.show_cards()
+        w = win.card_window
+        e = w.new_molecule()
+        self.assertFalse(e.save_btn.isEnabled())
+        for b, t in zip(e.mass, ("12C", "16O")):
+            b.setEditText(t)
+        for side, name, kind in (("upper", "B", "Σ⁺"), ("lower", "A", "Π")):
+            e.states[side][0].setText(name)
+            e.states[side][1].setCurrentIndex(e.states[side][1].findText(kind))
+        # two columns of constants, copied from a spreadsheet
+        eq = [CO[s]["equilibrium"] for s in ("upper", "lower")]
+        keys = ["Te", "we", "wexe", "weye", "weze", "Be", "alphae", "gammae"]
+        e.const.setCurrentCell(0, 0)
+        e.const.paste("\n".join("\t".join(str(q.get(k, "")) for q in eq) for k in keys))
+        e.vu.setText("0, 1")
+        e.vl.setText("0-2")
+        e.jmax.setValue(40)
+        self.wait(e)
+        self.assertIn("名前", e.status.text())                 # drawn, but not to be saved yet
+        self.assertIsNotNone(e.result)
+        self.assertFalse(e.save_btn.isEnabled())
+        self.assertIn("D_e がありません", e.status.text())
+        e.guess_D()
+        e.name.setText("CO mine")
+        self.wait(e)
+        self.assertTrue(e.save_btn.isEnabled(), e.status.text())
+        self.assertNotIn("D_e", e.status.text().split("定数")[0])
+        # position from nu00, then the heads of the tables
+        e.place.setCurrentIndex(e.place.findData("zero-line"))
+        self.wait(e)
+        self.assertFalse(e.save_btn.isEnabled())
+        e.nu00.setText("22171.35")
+        e.heads.setCurrentCell(0, 0)
+        e.heads.paste("0\t0\t451.086\n0\t1\t483.524")
+        self.wait(e)
+        self.assertLess(abs(float(e.heads.item(1, 4).text())), 0.2)
+        self.assertIn("2 本", e.head_info.text())
+        e.const.item(1, 0).setText("x12")
+        self.wait(e)
+        self.assertIn("ω_e", e.status.text())
+        e.const.item(1, 0).setText("2112.7")
+        self.wait(e)
+        e.save()
+        self.assertEqual(self.errors, [])
+        key = "user-CO_mine"
+        info = systems.list_systems()[-1]
+        self.assertEqual((info["key"], info["kind"]), (key, "molecule"))
+        self.assertIn("帯頭 2 本", info["validation"])
+        self.assertIn(key, self.keys(win.system))
+        w.open_card(key)
+        self.settle(win)
+        self.assertFalse(win.lines.atom)
+        # opened again: the same form; closing without a change asks nothing
+        e = w.edit_card(key)
+        self.wait(e)
+        self.assertEqual((e.place.currentData(), e.nu00.text()), ("zero-line", "22171.35"))
+        self.assertFalse(e.dirty())
+        e.jmax.setValue(30)
+        self.assertTrue(e.dirty())
+        self.wait(e)
+        e.save()
+        self.settle(win)
+        self.assertEqual(win.jmax.value(), 30)                  # the calculation follows
+        self.assertEqual(self.errors, [])
+
+    def test_copy_molecule(self):
+        """A copy of a built-in system keeps what the editor does not show."""
+        win = self.window("Hg_I")
+        win.show_cards()
+        e = win.card_window.copy_card("H2_Fulcher")
+        self.assertTrue(e.homo.isChecked())
+        self.wait(e)
+        e.save()
+        self.assertEqual(self.errors, [])
+        a, b = systems.load_system("H2_Fulcher"), systems.load_system(systems.list_systems()[-1]["key"])
+        self.assertEqual(a["simulation"]["transitions"][0]["delta_N"],
+                         b["simulation"]["transitions"][0]["delta_N"])
+        self.assertEqual(a["simulation"]["spectrum"]["range"], b["simulation"]["spectrum"]["range"])
+        self.assertIn("複製", b["system"]["source"])
+        e = win.card_window.new_molecule()                      # equal isotopes: homonuclear
+        for q in e.mass:
+            q.setCurrentIndex(q.findText("14N"))
+        e.on_isotope()
+        self.assertTrue(e.homo.isChecked())
+        self.assertEqual(e.spin.value(), 1.0)
+        e.start = e.state()
+        e.reject()
 
 
 if __name__ == "__main__":

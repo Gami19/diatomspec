@@ -15,12 +15,17 @@ listed and loaded in the same way.
 from __future__ import annotations
 
 import copy
+import functools
+import hashlib
+import json
 import pathlib
+import re
 import tomllib
 
 from . import cards
 
 DATA = pathlib.Path(__file__).resolve().parent / "data" / "systems"
+COVERAGE = DATA.parent / "coverage.json"           # tools/build_coverage.py
 
 
 def path_of(key: str) -> pathlib.Path:
@@ -32,6 +37,79 @@ def path_of(key: str) -> pathlib.Path:
         keys = ", ".join(k["key"] for k in list_systems())
         raise KeyError(f"unknown system {key!r}; available: {keys}")
     return p
+
+
+def elements_of(cfg: dict) -> tuple[str, ...]:
+    """Element symbols of a system, from the species or the masses; () if unknown."""
+    if "atom" in cfg:
+        m = re.match(r"([A-Z][a-z]?)(?![a-z])", str(cfg["atom"].get("species", "")).strip())
+        return (m[1],) if m else ()
+    from .molcards import ISOTOPES
+    out = []
+    for mass in cfg["molecule"].get("masses_amu", ()):
+        k, (m, _) = min(ISOTOPES.items(), key=lambda q: abs(q[1][0] - mass))
+        if abs(m - mass) > 0.01:
+            return ()
+        out.append(k.lstrip("0123456789"))
+    return tuple(dict.fromkeys(out))
+
+
+def intervals(cfg: dict) -> list[list[int]]:
+    """Air-wavelength intervals (nm) where a system may be seen: with a line of at least
+    1 % of the strongest one.  A plasma is not at the temperature of the file, and a line
+    must not be hidden for that, so any of these is enough: molecules at the T_vib of the
+    file or 10000 K; atoms at 10000 K, at 30000 K, or by the listed relative intensities."""
+    import numpy as np
+    from .cli import compute_rows
+    from .fit import LineArrays
+    sim, found = cfg["simulation"], []
+
+    def add(lines, T, Tv):
+        y = lines.intensity("emission", T, Tv, sim.get("units", "energy"))
+        found.append(lines.pos["wavelength_air"][y >= 0.01 * y.max()])
+    if "atom" in cfg:
+        for mode, temps in (("boltzmann", (1e4, 3e4)), ("nist", (1e4,))):
+            rows = compute_rows({**cfg, "atom": {**cfg["atom"], "intensity": mode}})[1]
+            for T in temps if rows else ():
+                add(LineArrays(rows), T, T)
+    else:
+        lines, T = LineArrays(compute_rows(cfg, "B")[1]), sim.get("T_rot", 1000.0)
+        for Tv in (sim.get("T_vib") or T, 1e4):
+            add(lines, T, Tv)
+    if not found:
+        return []
+    nm = np.unique(np.floor(np.concatenate(found)).astype(int))
+    return [[int(q[0]), int(q[-1]) + 1] for q in np.split(nm, np.flatnonzero(np.diff(nm) > 1) + 1)]
+
+
+def data_hash(key: str) -> str:
+    """Hash of the files of a built-in system (independent of the line ends)."""
+    text = path_of(key).read_bytes()
+    a = load_system(key).get("atom")
+    if a:
+        text += (DATA.parent / "atoms" / a["lines"]).read_bytes()
+    return hashlib.sha256(text.replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+@functools.cache
+def _coverage() -> dict:
+    try:
+        return json.loads(COVERAGE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _nm(info: dict, cfg: dict) -> list:
+    """Where a system emits: the stored intervals, the lines of an atomic card, or the
+    range of the file."""
+    if not info["user"] and info["key"] in _coverage():
+        return _coverage()[info["key"]]["nm"]
+    if info["user"] and info["kind"] == "atom":
+        return intervals(cfg)
+    r = info["range"]
+    if not r or r[0] <= 0:
+        return []
+    return [[1e7 / r[1], 1e7 / r[0]]] if info["axis"] == "wavenumber" else [list(r)]
 
 
 _infos: dict = {}                       # path: (mtime, size, entry)
@@ -55,7 +133,8 @@ def _info(p: pathlib.Path, user: bool) -> dict:
              axis=sp.get("axis", "wavelength_air"), validation=s.get("validation", ""),
              kind="atom" if atom else "molecule", user=user,
              source=s.get("source", "") or ("" if user else "NIST ASD" if atom else ""),
-             note=s.get("note", ""))
+             note=s.get("note", ""), elements=elements_of(c))
+    d["nm"] = _nm(d, c)
     _infos[p] = (st.st_mtime_ns, st.st_size, d)
     return dict(d)
 
@@ -64,6 +143,7 @@ def list_systems(broken: list | None = None) -> list[dict]:
     """Return [{key, name, molecule, range, axis, validation, kind, user, enabled, ...}]:
     the molecular band systems, the atomic line lists (kind "atom"), then the cards of the
     user (user True). enabled: False if the user has taken the system out of the GUI.
+    elements: symbols of the atoms; nm: [[lo, hi], ...] where the system emits.
     broken: list that receives (path, message) of the cards that cannot be read."""
     out = [_info(p, False) for p in sorted(DATA.glob("*.toml"))]
     out.sort(key=lambda d: d["kind"] != "molecule")                 # molecules first

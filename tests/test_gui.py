@@ -122,8 +122,7 @@ class TestWindow(unittest.TestCase):
             w.load_measured(p)
             w.trot.set(500)
             w.add_current()
-            w.part_box.setCurrentIndex(w.part_box.findData("N2_SPS"))
-            w.add_part()
+            w.add_part("N2_SPS")
             w.remove_part()                       # nothing selected: nothing removed
             self.assertEqual(len(w.parts), 2)
             w.part_list.setCurrentRow(1)
@@ -367,8 +366,7 @@ class TestSessionAndSaturation(unittest.TestCase):
                 win.load_lamp(str(d / "data" / "hg.csv"))
                 win.show_lamp_table()
                 win.cal_table.item(0, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
-                win.part_box.setCurrentIndex(win.part_box.findData("N2p_FNS"))
-                win.add_part()
+                win.add_part("N2p_FNS")
                 win.fit_excl.setText("390-392")
                 win.set_folder(str(d / "data"), remember=False)
                 f = d / "work.json"
@@ -495,8 +493,7 @@ class TestStreakWindow(unittest.TestCase):
                 # time runs downwards (0 at the top)
                 self.assertTrue(sw.img_plot.getViewBox().yInverted())
                 # fits over time with the settings of the main window
-                win.part_box.setCurrentIndex(win.part_box.findData("N2_SPS"))
-                win.add_part()
+                win.add_part("N2_SPS")
                 sw.s_from.setValue(0)
                 sw.s_to.setValue(4)
                 sw.s_width.setValue(2)
@@ -567,8 +564,7 @@ class TestSensitivityBands(unittest.TestCase):
                 win.fwhm.set(0.2)
                 win.load_measured(str(d / "s.csv"))
                 for k in ("N2_SPS", "N2p_FNS"):
-                    win.part_box.setCurrentIndex(win.part_box.findData(k))
-                    win.add_part()
+                    win.add_part(k)
                 win.cal_sdeg.setCurrentIndex(win.cal_sdeg.findData(2))
                 win.cal_ssel.setCurrentIndex(win.cal_ssel.findData("strength"))
                 win.calibrate_sensitivity()
@@ -1189,11 +1185,6 @@ class TestIdentifyPanel(unittest.TestCase):
                 panel.refine.setChecked(False)
                 panel.set_checked(["Ar_I", "Ne_I", "Kr_I"])
                 self.assertEqual(sorted(panel.checked()), ["Ar_I", "Kr_I", "Ne_I"])
-                panel.cand_filter.setText("原子")              # molecules hidden
-                hidden = [panel.cands.item(i).isHidden() for i in range(panel.cands.count())
-                          if panel.cands.item(i).data(QtCore.Qt.ItemDataRole.UserRole) == "N2_SPS"]
-                self.assertEqual(hidden, [True])
-                panel.cand_filter.setText("")
                 panel.run()
                 for _ in range(3000):
                     app.processEvents()

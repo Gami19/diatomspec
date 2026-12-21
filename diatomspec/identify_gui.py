@@ -32,9 +32,6 @@ class IdentifyWorker(QtCore.QThread):
             self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
 
 
-KIND = Qt.ItemDataRole.UserRole + 1          # (kind, user) of a candidate
-
-
 def short_label(a: identify.Assignment) -> str:
     """Text next to a peak: 'Ar I 811.53' or 'N2 SPS (0,0)'."""
     return f"{short_name(a.key)} " + (f"{a.line_pos:.2f}" if a.atom else a.label.split(" ")[-1])
@@ -49,18 +46,18 @@ class IdentifyPanel(W.QGroupBox):
         self.main = main
         self.result = None
         self.worker = None
+        self.keys = []                  # the chosen candidates
         self.marks = []                 # lines with labels on the plot
         self.mark_groups = {}           # key: (legend item, [lines])
         self.cands = W.QListWidget()
-        self.cands.setFixedHeight(150)
-        self.cands.setToolTip("ピークの候補にする原子・分子の発光系にチェックを入れます")
+        self.cands.setFixedHeight(110)
+        self.cands.setSelectionMode(W.QAbstractItemView.SelectionMode.NoSelection)
         self.fill()
-        self.cand_filter = W.QLineEdit()
-        self.cand_filter.setPlaceholderText("絞り込み（例：N2，Ar，原子，自作）")
-        self.cand_filter.textChanged.connect(self.filter_candidates)
+        self.pick = W.QPushButton("候補を選ぶ…")
+        self.pick.setToolTip("ピークの候補にする原子・分子を，検索・元素・実測の範囲で絞り込んで選びます")
         self.from_fit = W.QPushButton("フィットの系を候補に")
-        self.from_fit.setToolTip("「同時にフィットする発光系」の一覧にある系にチェックを入れます")
-        self.uncheck = W.QPushButton("チェックを外す")
+        self.from_fit.setToolTip("「同時にフィットする発光系」の一覧にある系を候補に加えます")
+        self.uncheck = W.QPushButton("候補を空にする")
         self.min_snr = W.QDoubleSpinBox()
         self.min_snr.setRange(2, 1000)
         self.min_snr.setValue(5)
@@ -97,7 +94,7 @@ class IdentifyPanel(W.QGroupBox):
             w.setEnabled(False)
 
         f = W.QFormLayout(self)
-        f.addRow(self.cand_filter)
+        f.addRow(self.pick)
         f.addRow(self.cands)
         h = W.QHBoxLayout()
         h.addWidget(self.from_fit)
@@ -122,6 +119,7 @@ class IdentifyPanel(W.QGroupBox):
         self.mark_timer.setSingleShot(True)
         self.mark_timer.setInterval(120)
         self.mark_timer.timeout.connect(self.draw_marks)
+        self.pick.clicked.connect(self.pick_candidates)
         self.from_fit.clicked.connect(self.check_fit_parts)
         self.uncheck.clicked.connect(lambda: self.set_checked([]))
         self.run_btn.clicked.connect(self.run)
@@ -130,66 +128,36 @@ class IdentifyPanel(W.QGroupBox):
 
     # ------------------------------------------------------------ candidates
     def fill(self, renamed=None):
-        """List the systems in use; checks stay. renamed: (old key, new key) of a card."""
-        from .gui import system_groups
-        self.full_names = {q["key"]: q["name"] for q in systems.list_systems()}
-        checked = set(self.checked())
-        if renamed and renamed[0] in checked:
-            checked.add(renamed[1])
-        self.cands.clear()
-        for head, group in system_groups():
-            if self.cands.count():
-                sep = W.QListWidgetItem(f"── {head} ──")
-                sep.setFlags(Qt.ItemFlag.NoItemFlags)
-                self.cands.addItem(sep)
-            for s in group:
-                it = W.QListWidgetItem(s["name"])
-                it.setData(Qt.ItemDataRole.UserRole, s["key"])
-                it.setData(KIND, (s["kind"], s["user"]))
-                it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-                it.setCheckState(Qt.CheckState.Checked if s["key"] in checked
-                                 else Qt.CheckState.Unchecked)
-                self.cands.addItem(it)
-        if hasattr(self, "cand_filter"):
-            self.filter_candidates(self.cand_filter.text())
-
-    def items(self):
-        return [self.cands.item(i) for i in range(self.cands.count())
-                if self.cands.item(i).data(Qt.ItemDataRole.UserRole)]
+        """Follow a change of the cards: systems that were taken out are no candidates.
+        renamed: (old key, new key) of a card."""
+        lst = systems.list_systems()
+        self.full_names = {q["key"]: q["name"] for q in lst}
+        self.enabled = {q["key"] for q in lst if q["enabled"]}
+        self.set_checked([renamed[1] if renamed and k == renamed[0] else k for k in self.keys])
 
     def checked(self):
-        return [it.data(Qt.ItemDataRole.UserRole) for it in self.items()
-                if it.checkState() == Qt.CheckState.Checked]
+        """Keys of the candidates, in the order of the library."""
+        return [k for k in self.full_names if k in self.keys]
 
     def set_checked(self, keys):
-        for it in self.items():
-            it.setCheckState(Qt.CheckState.Checked if it.data(Qt.ItemDataRole.UserRole) in keys
-                             else Qt.CheckState.Unchecked)
+        self.keys = [k for k in keys if k in self.enabled]
+        self.cands.clear()
+        self.cands.addItems([self.full_names[k] for k in self.checked()])
+        if not self.keys:
+            it = W.QListWidgetItem("候補がありません．「候補を選ぶ…」で選んでください")
+            it.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.cands.addItem(it)
+
+    def pick_candidates(self, *_):
+        from .picker import SystemPicker
+        p = SystemPicker(self.main, "ピークの候補を選ぶ", checked=self.checked())
+        p.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        p.accepted_keys.connect(self.set_checked)
+        p.open()
+        self.picker = p
 
     def check_fit_parts(self, *_):
-        keys = set(self.checked()) | {q["name"] for q in self.main.parts}
-        self.set_checked(keys)
-
-    def filter_candidates(self, text):
-        words = text.lower().split()
-        atom_word = any(w in ("原子", "atom") for w in words)
-        own_word = "自作" in words
-        words = [w for w in words if w not in ("原子", "atom", "自作")]
-        head = None                             # heading, shown if something below it is
-        for i in range(self.cands.count()):
-            it = self.cands.item(i)
-            key = it.data(Qt.ItemDataRole.UserRole)
-            if not key:
-                head = it
-                it.setHidden(True)
-                continue
-            kind, user = it.data(KIND)
-            hay = f"{it.text()} {key}".lower()
-            ok = all(w in hay for w in words) and (kind == "atom" or not atom_word) \
-                and (user or not own_word)
-            it.setHidden(not ok)
-            if ok and head is not None:
-                head.setHidden(False)
+        self.set_checked([*self.keys, *(q["name"] for q in self.main.parts)])
 
     # ------------------------------------------------------------ run
     def task(self):
@@ -199,7 +167,7 @@ class IdentifyPanel(W.QGroupBox):
             raise ValueError("先に実測スペクトルを読み込んでください．")
         keys = self.checked()
         if not keys:
-            raise ValueError("候補の原子・分子にチェックを入れてください．")
+            raise ValueError("「候補を選ぶ…」で候補の原子・分子を選んでください．")
         x, y, i = m.measured_on_axis(index=True)
         keep = ~m.saturated(i) & (x >= m.lo.value()) & (x <= m.hi.value())
         x, y = x[keep], y[keep]

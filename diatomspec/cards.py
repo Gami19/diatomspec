@@ -8,7 +8,8 @@ A card is one TOML file (the format of data/systems) in the card folder of the u
 
 The key of a card is "user-" + the file name, so it never collides with a built-in
 system. cards.json in the same folder lists the systems (built-in or not) that the user
-has taken out: the GUI does not offer them, but they still load by key.
+has taken out - the GUI does not offer them, but they still load by key -, the favourites
+and the systems used last.
 
 An atomic card carries its lines itself:
 
@@ -39,6 +40,7 @@ import tomllib
 
 PREFIX = "user-"
 STATE = "cards.json"
+MAX_RECENT = 8
 MEDIA = {"air": "空気中", "vacuum": "真空"}
 ENERGY_UNITS = {"cm-1": "cm⁻¹", "eV": "eV"}
 EV = 8065.543937                                  # cm-1 per eV
@@ -66,12 +68,45 @@ def _write(path: pathlib.Path, text: str):
     os.replace(tmp, path)
 
 
-def switched_off() -> set[str]:
+def _state() -> dict:
+    """{"off": [...], "favorite": [...], "recent": [...]} (keys of systems)."""
     try:
         d = json.loads((folder() / STATE).read_text(encoding="utf-8"))
-        return {str(k) for k in d["off"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        return {k: [q for q in d.get(k, []) if isinstance(q, str)]
+                for k in ("off", "favorite", "recent")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {"off": [], "favorite": [], "recent": []}
+
+
+def _change(**lists):
+    d = _state()
+    new = {**d, **lists}
+    if new != d:
+        _write(folder() / STATE, json.dumps(new, ensure_ascii=False, indent=1))
+
+
+def switched_off() -> set[str]:
+    return set(_state()["off"])
+
+
+def favorites() -> list[str]:
+    return _state()["favorite"]
+
+
+def set_favorite(key: str, on: bool):
+    q = [k for k in favorites() if k != key]
+    _change(favorite=q + [key] if on else q)
+
+
+def recent() -> list[str]:
+    """Systems used last, the latest first."""
+    return _state()["recent"]
+
+
+def used(keys):
+    """Note that systems have been used."""
+    keys = list(dict.fromkeys([keys] if isinstance(keys, str) else keys))
+    _change(recent=(keys + [k for k in recent() if k not in keys])[:MAX_RECENT])
 
 
 def set_enabled(keys, on: bool):
@@ -79,8 +114,7 @@ def set_enabled(keys, on: bool):
     keys = {keys} if isinstance(keys, str) else set(keys)
     off = switched_off()
     new = off - keys if on else off | keys
-    if new != off:
-        _write(folder() / STATE, json.dumps({"off": sorted(new)}, ensure_ascii=False, indent=1))
+    _change(off=sorted(new))
 
 
 # ---------------------------------------------------------------- keys and files
@@ -139,11 +173,9 @@ def save(cfg: dict, key: str | None = None) -> str:
 
 
 def _forget(key, new=None):
-    """Drop a key from the switched-off list, or hand its place to another key."""
-    if key in switched_off():
-        if new:
-            set_enabled(new, False)
-        set_enabled(key, True)
+    """Drop a key from the lists of the state, or put another key in its place."""
+    _change(**{k: [new if x == key else x for x in q if x != key or new]
+               for k, q in _state().items()})
 
 
 def delete(key: str, remove=None):

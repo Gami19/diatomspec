@@ -1,5 +1,5 @@
 """Card window of the GUI: the emission systems as cards that can be put in use or taken
-out, and the editor of the user's atomic cards (diatomspec.cards)."""
+out, and the editor of the user's atomic cards (diatomspec.cards; molecules: molcards_gui)."""
 from __future__ import annotations
 
 import copy
@@ -109,10 +109,9 @@ class Card(W.QFrame):
     def menu(self):
         m, w, i = W.QMenu(self), self.window_, self.info
         m.addAction("「計算」で開く", lambda: w.open_card(i["key"]))
-        if i["kind"] == "atom":
-            if i["user"]:
-                m.addAction("編集…", lambda: w.edit_card(i["key"]))
-            m.addAction("複製して編集…", lambda: w.copy_card(i["key"]))
+        if i["user"]:
+            m.addAction("編集…", lambda: w.edit_card(i["key"]))
+        m.addAction("複製して編集…", lambda: w.copy_card(i["key"]))
         m.addAction("ファイルに書き出す…", lambda: w.export_card(i["key"]))
         if i["user"]:
             m.addSeparator()
@@ -142,6 +141,7 @@ class CardWindow(W.QDialog):
         for k, t in SHOW:
             self.show_box.addItem(t, k)
         self.new_btn = W.QPushButton("新しい原子カード…")
+        self.new_mol_btn = W.QPushButton("新しい分子カード…")
         self.import_btn = W.QPushButton("カードを読み込む…")
         self.import_btn.setToolTip("書き出したカードや，diatomspec の入力ファイル（TOML）を登録します")
         self.on_btn = W.QPushButton("表示中をすべて使う")
@@ -162,6 +162,7 @@ class CardWindow(W.QDialog):
         h.addWidget(self.search, 1)
         h.addWidget(self.show_box)
         h.addWidget(self.new_btn)
+        h.addWidget(self.new_mol_btn)
         h.addWidget(self.import_btn)
         v.addLayout(h)
         v.addWidget(self.area, 1)
@@ -176,6 +177,7 @@ class CardWindow(W.QDialog):
         self.search.textChanged.connect(self.arrange)
         self.show_box.currentIndexChanged.connect(self.arrange)
         self.new_btn.clicked.connect(self.new_card)
+        self.new_mol_btn.clicked.connect(self.new_molecule)
         self.import_btn.clicked.connect(self.import_cards)
         self.on_btn.clicked.connect(lambda *_: self.set_enabled(self.shown(), True))
         self.off_btn.clicked.connect(lambda *_: self.set_enabled(self.shown(), False))
@@ -262,8 +264,17 @@ class CardWindow(W.QDialog):
         self.main.open_system(key)
         self.main.raise_()
 
-    def editor(self, cfg, key=None):
-        d = AtomEditor(self.main, cfg, key, self)
+    def editor(self, cfg, key=None, molecule=False):
+        """The editor for a configuration (None: an empty one), or None if it cannot show it."""
+        if molecule or cfg is not None and "atom" not in cfg:
+            from .molcards_gui import MoleculeEditor
+            try:
+                d = MoleculeEditor(self.main, cfg, key, self)
+            except ValueError as exc:
+                self.main.error("分子カード", str(exc))
+                return None
+        else:
+            d = AtomEditor(self.main, cfg, key, self)
         d.saved.connect(self.on_saved)
         d.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         d.open()
@@ -275,6 +286,9 @@ class CardWindow(W.QDialog):
 
     def new_card(self, *_):
         return self.editor(None)
+
+    def new_molecule(self, *_):
+        return self.editor(None, molecule=True)
 
     def edit_card(self, key):
         got = {}
@@ -288,7 +302,8 @@ class CardWindow(W.QDialog):
         cfg = cards.embed_lines(got["cfg"])
         s = cfg["system"]
         if not cards.is_user(key):
-            s["source"] = "NIST Atomic Spectra Database（内蔵のカードを複製）"
+            s["source"] = ("NIST Atomic Spectra Database" if "atom" in cfg
+                           else s.get("source") or key) + "（内蔵のカードを複製）"
             s.pop("validation", None)
         s["name"] = f"{s.get('name', '')} の複製"
         return self.editor(cfg)
@@ -342,6 +357,7 @@ class CardWindow(W.QDialog):
 class LineTable(W.QTableWidget):
     """Table of lines; Ctrl+V pastes cells, or a whole table with a heading row."""
     pasted = QtCore.Signal(dict)
+    read_tables = True                              # look for a heading row in what is pasted
 
     def keyPressEvent(self, e):
         if e.matches(QtGui.QKeySequence.StandardKey.Paste):
@@ -356,7 +372,7 @@ class LineTable(W.QTableWidget):
         rows = [r.split("\t") for r in text.rstrip("\r\n").splitlines()]
         if not rows:
             return
-        if len(rows) > 1:
+        if len(rows) > 1 and self.read_tables:
             try:
                 t = cards.parse_table(text)
                 if t["header"]:
