@@ -28,10 +28,11 @@ ICNS="${BUILD_DIR}/diatomspec.icns"
 APP="${ROOT}/dist/diatomspec.app"
 STAGE="${ROOT}/dist/diatomspec"
 ZIP="${ROOT}/dist/diatomspec-${VERSION}-macos-arm64.zip"
+SHA256="${ZIP}.sha256"
 ICON_PNG="${ROOT}/diatomspec/data/icon.png"
 BOLOS="${ROOT}/diatomspec/_vendor/bolos"
 
-rm -rf "$ICONSET" "$ICNS" "$APP" "$STAGE" "$ZIP"
+rm -rf "$ICONSET" "$ICNS" "$APP" "$STAGE" "$ZIP" "$SHA256"
 mkdir -p "$BUILD_DIR" "$ICONSET"
 
 # Generate a multi-resolution .icns from the package PNG (sips + iconutil).
@@ -124,4 +125,11 @@ cp LICENSE README.md "$STAGE/"
 # Preserve macOS symlinks / resource forks / .app metadata.
 ditto -c -k --sequesterRsrc --keepParent "$STAGE" "$ZIP"
 
+# SHA-256 sidecar (basename inside the file so `shasum -a 256 -c` works from the download folder).
+(
+  cd "$(dirname "$ZIP")"
+  shasum -a 256 "$(basename "$ZIP")" > "$(basename "$SHA256")"
+)
+
 echo "Built ${ZIP}"
+echo "Checksum ${SHA256}"
