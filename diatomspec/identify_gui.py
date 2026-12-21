@@ -11,8 +11,10 @@ from PySide6.QtCore import Qt
 
 from . import identify, systems
 from .fit import Component, LineArrays
+from .identify import STATUS, short_name
 
 MAX_LABELS = 40
+LABEL_GAP = 20          # px between labelled peaks: the text stands beside its line
 
 
 class IdentifyWorker(QtCore.QThread):
@@ -32,9 +34,7 @@ class IdentifyWorker(QtCore.QThread):
 
 def short_label(a: identify.Assignment) -> str:
     """Text next to a peak: 'Ar I 811.53' or 'N2 SPS (0,0)'."""
-    if a.atom:
-        return f"{a.label.split('：')[0].rsplit(' ', 1)[0]} {a.line_pos:.2f}"
-    return f"{a.name.split('（')[0].strip()} {a.label}"
+    return f"{short_name(a.key)} " + (f"{a.line_pos:.2f}" if a.atom else a.label.split(" ")[-1])
 
 
 class IdentifyPanel(W.QGroupBox):
@@ -46,7 +46,9 @@ class IdentifyPanel(W.QGroupBox):
         self.main = main
         self.result = None
         self.worker = None
-        self.marks = []
+        self.full_names = {q["key"]: q["name"] for q in systems.list_systems()}
+        self.marks = []                 # lines with labels on the plot
+        self.mark_groups = {}           # key: (legend item, [lines])
         self.cands = W.QListWidget()
         self.cands.setFixedHeight(150)
         self.cands.setToolTip("ピークの候補にする原子・分子の発光系にチェックを入れます")
@@ -82,12 +84,12 @@ class IdentifyPanel(W.QGroupBox):
         self.refine = W.QCheckBox("温度・線幅・波長のずれも合わせる（時間がかかります）")
         self.refine.setChecked(True)
         self.run_btn = W.QPushButton("ピークを同定")
-        self.table = W.QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["ピーク", "S/N", "候補（寄与）", "線・バンド", "ずれ"])
+        self.table = W.QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["ピーク", "S/N", "判定", "候補（寄与）", "線・バンド", "ずれ"])
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(W.QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(2, W.QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, W.QHeaderView.ResizeMode.Stretch)
         self.table.setMinimumHeight(220)
         self.table.itemSelectionChanged.connect(self.on_select)
         self.summary = W.QLabel("候補を選んで「ピークを同定」を押してください．"
@@ -185,13 +187,12 @@ class IdentifyPanel(W.QGroupBox):
             raise ValueError("計算の範囲に実測のデータがほとんどありません．範囲を合わせてください．")
         profile = m.profile.currentData()
         fwhm = m.fwhm.value()
-        names = {s["key"]: s["name"] for s in systems.list_systems()}
         cache = m.line_cache
         args = dict(axis=m.axis, profile="gaussian" if profile != "lorentzian" else "lorentzian",
                     T_rot=m.trot.value() if "atom" not in (m.cfg or {}) else 1000.0,
                     T_vib=m.tvib.value() if "atom" not in (m.cfg or {}) else 4000.0,
                     T_exc=float(self.t_exc.value()), min_snr=self.min_snr.value(),
-                    refine=self.refine.isChecked(), names=names)
+                    refine=self.refine.isChecked())
 
         def work():
             from .gui import config_key
@@ -245,41 +246,53 @@ class IdentifyPanel(W.QGroupBox):
         det = [c for c in r.candidates if c.detected]
         lines = []
         for c in r.candidates:
-            t = ""
+            if not (c.detected or c.positions):
+                continue
+            t = f"{'✔' if c.detected else '？'} {c.name}：位置・強度 {c.peaks} 本"
+            if c.positions:
+                t += f"，位置のみ {c.positions} 本"
             if self.refine.isChecked() and c.detected:
-                t = f"，{'励起' if c.atom else '回転'}温度 ≈ {c.T[0]:.0f} K"
-            lines.append(f"{'✔' if c.detected else '－'} {c.name}：主なピーク {c.peaks} 本{t}")
-        ident = sum(p.identified for p in r.peaks)
+                t += f"，{'励起' if c.atom else '回転'}温度 ≈ {c.T[0]:.0f} K"
+            lines.append(t)
+        absent = [c.name for c in r.candidates if not (c.detected or c.positions)]
+        if absent:
+            lines.append("－ 検出されず：" + "，".join(absent))
+        n = {k: sum(p.status == k for p in r.peaks) for k in STATUS}
+        counts = "，".join(f"{STATUS[k]} {n[k]} 本" for k in STATUS)
         self.summary.setText(
-            f"ピーク {len(r.peaks)} 本のうち {ident} 本を同定（軸のずれ {r.shift:+.4g}）．\n"
-            + "\n".join(lines) + ("\n" + "\n".join(f"注意：{n}" for n in r.notes) if r.notes else ""))
+            f"ピーク {len(r.peaks)} 本：{counts}（軸のずれ {r.shift:+.4g}）．\n"
+            + "\n".join(lines) + ("\n" + "\n".join(f"注意：{q}" for q in r.notes) if r.notes else ""))
         rows = []
         for p in sorted(r.peaks, key=lambda q: q.pos):
-            if p.identified:
-                txt = "，".join(f"{a.name}（{100 * a.share:.0f} %）" for a in p.candidates[:3])
-                b = p.best()
-                rows.append((p, f"{p.pos:.3f}", f"{p.snr:.0f}", txt, b.label, f"{b.delta:+.3f}"))
-            else:
-                rows.append((p, f"{p.pos:.3f}", f"{p.snr:.0f}", "未同定", "", ""))
+            b = p.best()
+            cells = [f"{p.pos:.3f}", f"{p.snr:.0f}", STATUS[p.status], "", "", ""]
+            tip = ""
+            if b:
+                cells[3:] = ["，".join(a.name + (f"（{100 * a.share:.0f} %）" if p.identified else "")
+                                      for a in p.candidates[:3]), b.label, f"{b.delta:+.3f}"]
+                tip = f"{self.full_names.get(b.key, b.name)}\n{b.label}\n計算 / 実測の強度 = {p.explained:.2f}"
+                if np.isfinite(b.chance):
+                    tip += f"\n偶然この位置に線がある確率 {100 * b.chance:.0f} %"
+            rows.append((p, tip, *cells))
         self.table.setRowCount(len(rows))
-        grey = QtGui.QColor("#8a8a8a")
-        for i, (p, *cells) in enumerate(rows):
+        grey, amber = QtGui.QColor("#8a8a8a"), QtGui.QColor("#c08a3e")
+        for i, (p, tip, *cells) in enumerate(rows):
             for j, t in enumerate(cells):
                 it = W.QTableWidgetItem(t)
-                it.setToolTip(t)
+                it.setToolTip(tip or t)
                 it.setData(Qt.ItemDataRole.UserRole, p.pos)
-                if j in (0, 1, 4):
+                if j in (0, 1, 5):
                     it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if not p.identified:
-                    it.setForeground(grey)
+                if p.status != "match":
+                    it.setForeground(grey if p.status == "none" else amber)
                 self.table.setItem(i, j, it)
-        for j, w in ((0, 78), (1, 46), (3, 120), (4, 56)):
+        for j, w in ((0, 74), (1, 44), (2, 84), (4, 104), (5, 60)):
             self.table.setColumnWidth(j, w)
         self.to_fit.setEnabled(bool(det))
         self.save_btn.setEnabled(True)
         self.draw_marks()
         self.main.statusBar().showMessage(
-            f"ピーク {len(r.peaks)} 本のうち {ident} 本を同定しました．"
+            f"ピークを同定しました（{counts}）．"
             f"検出：{'，'.join(c.name for c in det) or 'なし'}")
 
     # ------------------------------------------------------------ output
@@ -299,15 +312,22 @@ class IdentifyPanel(W.QGroupBox):
         plot = self.main.plot
         for it in self.marks:
             plot.removeItem(it)
-        self.marks = []
+        for item, _ in self.mark_groups.values():
+            plot.removeItem(item)               # and its legend entry
+        self.marks, self.mark_groups = [], {}
+        self._draw_marks(plot)
+        self.main.apply_visibility()            # hidden species; place of the legend
+
+    def _draw_marks(self, plot):
         r = self.result
         if r is None or not self.show_marks.isChecked() or r.axis != self.main.axis:
             return
         lo, hi = plot.getViewBox().viewRange()[0]
         width_px = max(plot.getViewBox().width(), 100.0)
-        gap = 16 * (hi - lo) / width_px              # labels at least 16 px apart
+        gap = LABEL_GAP * (hi - lo) / width_px
         peaks = []
-        for p in sorted((p for p in r.peaks if p.identified), key=lambda q: -q.height):
+        for p in sorted((p for p in r.peaks if p.best()),
+                        key=lambda q: -q.height):
             if lo <= p.pos <= hi and all(abs(p.pos - q.pos) > gap for q in peaks):
                 peaks.append(p)
                 if len(peaks) >= MAX_LABELS:
@@ -316,16 +336,32 @@ class IdentifyPanel(W.QGroupBox):
         palette = ["#e0a060", "#7fb3e0", "#9bd08a", "#d98bb5", "#c9b458", "#8ec9c0", "#b99be0"]
         for c in r.candidates:
             colours[c.key] = palette[len(colours) % len(palette)]
+        lead = {p.best().key for p in r.peaks if p.best()}
+        for key in (c.key for c in r.candidates if c.key in lead):      # one legend entry each
+            item = pg.PlotDataItem([], [], pen=self.mark_pen(colours[key]),
+                                   name=f"ピーク：{short_name(key)}")
+            plot.addItem(item, ignoreBounds=True)
+            self.mark_groups[key] = (item, [])
+            self.main._mirror_visibility(f"peak:{key}", item)
+            item.visibleChanged.connect(self.main.sync_visibility)
         for p in peaks:
             b = p.best()
-            pen = pg.mkPen(colours.get(b.key, "#aaaaaa"), width=1, style=Qt.PenStyle.DashLine)
-            line = pg.InfiniteLine(p.pos, angle=90, pen=pen, movable=False,
-                                   label=short_label(b),
-                                   labelOpts=dict(position=0.96, rotateAxis=(1, 0), anchors=[(1, 0.5), (1, 0.5)],
-                                                  color=colours.get(b.key, "#aaaaaa")))
+            # the text runs along the line, just to the right of it
+            line = pg.InfiniteLine(p.pos, angle=90, pen=self.mark_pen(colours[b.key], p.identified),
+                                   movable=False,
+                                   label=short_label(b) + ("" if p.identified else " ?"),
+                                   labelOpts=dict(position=0.96, rotateAxis=(1, 0),
+                                                  anchors=[(1, 0), (1, 0)], color=colours[b.key]))
             line.setZValue(-5)
             plot.addItem(line, ignoreBounds=True)
             self.marks.append(line)
+            self.mark_groups[b.key][1].append(line)
+
+    @staticmethod
+    def mark_pen(colour, sure=True):
+        """Dashed; dotted where only the position agrees."""
+        return pg.mkPen(colour, width=1,
+                        style=Qt.PenStyle.DashLine if sure else Qt.PenStyle.DotLine)
 
     def on_select(self):
         rows = self.table.selectionModel().selectedRows()
@@ -352,7 +388,8 @@ class IdentifyPanel(W.QGroupBox):
             cfg = systems.load_system(c.key)
             T, Tv = (float(c.T[0]), float(c.T[1])) if np.isfinite(c.T[0]) else (1000.0, 4000.0)
             self.main._append_part(dict(name=c.key, cfg=cfg, method="B", T_rot=T,
-                                        T_vib=Tv if np.isfinite(Tv) else T), c.name)
+                                        T_vib=Tv if np.isfinite(Tv) else T),
+                                   self.full_names.get(c.key, c.name))
             added.append(c.name)
         self.main.statusBar().showMessage(
             f"フィットの一覧に加えました：{'，'.join(added)}" if added

@@ -15,7 +15,7 @@ $version = (Select-String -Path pyproject.toml -Pattern '^version = "(.+)"').Mat
     --add-data "$PWD/diatomspec/_vendor/bolos/LICENSE.txt;diatomspec/_vendor/bolos" `
     --add-data "$PWD/diatomspec/_vendor/bolos/ORIGIN.md;diatomspec/_vendor/bolos" `
     --hidden-import scipy.sparse --hidden-import scipy.sparse.linalg --hidden-import scipy.integrate `
-    --hidden-import scipy.interpolate --hidden-import scipy.constants --hidden-import scipy.signal --hidden-import scipy.ndimage --hidden-import diatomspec.identify_gui --hidden-import logging `
+    --hidden-import scipy.interpolate --hidden-import scipy.constants --hidden-import scipy.signal --hidden-import scipy.ndimage --hidden-import scipy.stats --hidden-import diatomspec.identify_gui --hidden-import logging `
     --specpath build tools/gui_main.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 $out = "dist/diatomspec"

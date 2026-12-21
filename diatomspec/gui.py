@@ -843,6 +843,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plot.showGrid(x=True, y=True, alpha=0.15)
         self.plot.setLabel("left", "相対強度")
         self.legend = self.plot.addLegend(offset=(-10, 10))
+        self.legend_state = None            # see place_legend
+        self.plot.getViewBox().sigResized.connect(self.place_legend)
         self.c_stick = self.plot.plot(connect="pairs")
         self.c_meas = self.plot.plot()
         self.c_prev = self.plot.plot()
@@ -967,6 +969,9 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, q in enumerate(self.part_curves):
             q.setPen(pg.mkPen(c["parts"][i % len(c["parts"])], width=1))
         self.legend.setLabelTextColor(c["fore"])
+        back = pg.mkColor(c["back"])            # readable over the peak labels
+        back.setAlpha(225)
+        self.legend.setBrush(pg.mkBrush(back))
         for _, label in self.legend.items:
             label.setText(label.text, color=c["fore"])
         if hasattr(self, "curve_x"):
@@ -1258,6 +1263,8 @@ class MainWindow(QtWidgets.QMainWindow):
         for c in self.part_curves:
             name = c.opts.get("name") or "成分"
             out.append((f"part:{name}", f"成分：{name}", [c], True))
+        for key, (item, lines) in self.ident.mark_groups.items():
+            out.append((f"peak:{key}", item.name(), [item] + lines, True))
         out.append(("sat", "飽和の帯", list(self.sat_regions), bool(self.sat_regions)))
         out.append(("resid", "残差のグラフ", [self.resid], self.measured is not None))
         return out
@@ -1276,6 +1283,38 @@ class MainWindow(QtWidgets.QMainWindow):
             self._apply_visibility()
         finally:
             self._applying = False
+        self.place_legend()
+
+    def place_legend(self, *_):
+        """In the corner of the plot; with labelled peaks, in rows above the plot, so
+        that it covers neither the labels nor the peaks."""
+        item, legend = self.plot.getPlotItem(), self.legend
+        above = bool(self.ident.mark_groups)
+        if above:
+            avail = item.vb.width() - 10
+            widest = max((a.width() + b.width() + 14 for a, b in legend.items), default=1)
+            state = (max(1, min(len(legend.items), int(avail // widest))),
+                     tuple(b.text for _, b in legend.items))
+        else:
+            state = None
+        if state == self.legend_state:
+            return
+        self.legend_state = state
+        legend.columnCount = 0                  # lay out afresh: removed entries leave holes
+        legend.setColumnCount(state[0] if above else 1)
+        if above:
+            legend.setParentItem(item)
+            legend.anchor((1, 0), (1, 0), offset=(-4, 0))
+            item.layout.setRowFixedHeight(0, legend.height() + 4)      # the title row
+        else:
+            legend.setParentItem(item.vb)
+            legend.anchor((1, 0), (1, 0), offset=(-10, 10))
+            item.layout.setRowFixedHeight(0, 0)
+
+    def sync_visibility(self, *_):
+        """After a click on a legend entry that stands for several items."""
+        if not self._applying:
+            self.apply_visibility()
 
     def _apply_visibility(self):
         for key, _, items, _ in self.curve_items():

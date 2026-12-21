@@ -15,8 +15,16 @@ Method
      threshold (as in fit.py) are reported as not detected.
   4. Each peak gets the candidates that make up its intensity in that model (share),
      with the strongest line or band of each near the peak, and the distance from the
-     peak of the candidate's own model.  Peaks the model explains for less than half of
-     their height are reported as not identified.
+     peak of the candidate's own model.  A peak is
+       "match"     position and intensity agree (model / measured height 0.5 - 2),
+       "position"  a candidate has a line there, but the intensity does not agree
+                   (levels not populated as the model assumes, self-absorption, a blend
+                   with something else),
+       "none"      not identified.
+     Position alone is weak evidence for species with many lines: every such assignment
+     carries the probability that a line lies there by chance, those above MAX_CHANCE
+     are dropped, and a candidate that is not detected in step 3 must have more position
+     matches than chance would give (Poisson, 1 %).
 
 The result ranks candidates; it does not prove an assignment.  Confirm it with the
 simultaneous fit (temperatures free) and look at the lines that should come with it.
@@ -32,9 +40,23 @@ import numpy as np
 from scipy.ndimage import median_filter
 from scipy.optimize import lsq_linear
 from scipy.signal import find_peaks as _find_peaks
+from scipy.stats import poisson
 
 from .fit import DETECTION, fit_spectrum, noise_level, read_spectrum, system_component
 from .spectrum import convolve_lines
+
+
+INTENSITY_RANGE = (0.5, 2.0)   # model / measured height of a "match"
+MAX_CHANCE = 0.2               # largest chance coincidence of a "position" assignment
+STATUS = {"match": "位置・強度", "position": "位置のみ", "none": "未同定"}
+
+
+def short_name(key: str) -> str:
+    """'Ar_I' -> 'Ar I', 'N2p_FNS' -> 'N2+ FNS'."""
+    head, _, tail = key.partition("_")
+    if len(head) > 1 and head.endswith("p"):
+        head = head[:-1] + "+"
+    return f"{head} {tail}".strip()
 
 
 @dataclass
@@ -44,13 +66,15 @@ class Peak:
     snr: float
     candidates: list = field(default_factory=list)   # [Assignment], largest share first
     explained: float = 0.0        # model height / measured height at the peak
+    status: str = "none"          # "match", "position", "none" (see STATUS)
 
     def best(self):
         return self.candidates[0] if self.candidates else None
 
     @property
     def identified(self):
-        return bool(self.candidates) and self.explained >= 0.5
+        """Position and intensity agree."""
+        return self.status == "match"
 
 
 @dataclass
@@ -62,6 +86,7 @@ class Assignment:
     label: str                    # line / band
     delta: float                  # peak - position of the candidate's model peak nearby
     atom: bool = False
+    chance: float = np.nan        # probability of a line this close by chance
 
 
 @dataclass
@@ -73,6 +98,7 @@ class Candidate:
     gain: float                   # chi^2 gain over the noise (drop-one); > DETECTION: detected
     peaks: int = 0                # peaks it is the main part of (share >= 50 %)
     detected: bool = False
+    positions: int = 0            # further peaks where only the position agrees
     T: tuple = (np.nan, np.nan)   # temperatures used (fitted when refined): rot/exc, vib
 
 
@@ -142,6 +168,25 @@ def _model(comp, axis, lo, hi, fwhm, profile, T_rot, T_vib, step):
     return gx, gy, pos[m], inten[m], np.flatnonzero(m)
 
 
+def _line_places(model, atom, lo, hi):
+    """Positions of the maxima of a model spectrum (what can be seen as a peak at the
+    instrument resolution).  The threshold is low for atoms: with other populations a
+    line can be much stronger than the model says."""
+    gx, gy = model[:2]
+    m = (gx >= lo) & (gx <= hi)
+    if not m.any() or gy[m].max() <= 0:
+        return np.zeros(0)
+    i, _ = _find_peaks(gy, height=(1e-3 if atom else 1e-2) * gy[m].max())
+    return gx[i]
+
+
+def _chance(places, p, tol, window, lo, hi):
+    """Probability that a random line lies within tol of p, from the local line density."""
+    a, b = max(p - window, lo), min(p + window, hi)
+    n = np.count_nonzero((places >= a) & (places <= b))
+    return float(1 - np.exp(-2 * tol * n / (b - a)))
+
+
 def _solve(y, cols, base):
     A = np.column_stack(cols + base) if cols else np.column_stack(base)
     n = len(cols)
@@ -193,7 +238,7 @@ def identify(x, y, candidates, fwhm, *, axis="wavelength_air", profile="gaussian
     for k in temps:
         m = make(k, fwhm)
         if m is None:
-            notes.append(f"{names.get(k, k)}：この範囲に線がありません")
+            notes.append(f"{names.get(k, short_name(k))}：この範囲に線がありません")
         else:
             models[k] = m
     if not models:
@@ -269,6 +314,24 @@ def identify(x, y, candidates, fwhm, *, axis="wavelength_air", profile="gaussian
         det = new
 
     # 3. peaks and their candidates
+    tol = 0.5 * width
+    places = {}
+    for k in keys:
+        atom = comps[k].lines.atom
+        T = (max(temps[k][0], T_exc),) * 2 if atom else \
+            (temps[k] if k in det else (T_rot, T_vib))
+        m = _model(comps[k], axis, lo, hi, width, profile, *T, step)
+        places[k] = _line_places(m, atom, lo - best, hi - best) + best
+
+    def assignment(k, p, share, delta, chance=np.nan):
+        _, _, pos, inten, rows = models[k]
+        g = inten * np.exp(-4 * np.log(2) * ((pos + best - p) / width) ** 2)
+        j = int(np.argmax(g))
+        L, r = comps[k].lines, rows[j]
+        label = f"{L.band[r]} {pos[j]:.3f}：{L.label[r]}" if L.atom else f"{L.band[r]}"
+        return Assignment(k, names.get(k, short_name(k)), share, float(pos[j]), label,
+                          delta, L.atom, chance)
+
     model = sum(parts.values()) + bl
     found, _ = find_peaks(x, ys, width, min_snr, noise)
     lead = {k: 0 for k in keys}
@@ -281,32 +344,60 @@ def identify(x, y, candidates, fwhm, *, axis="wavelength_air", profile="gaussian
         for k, v in sorted(contrib.items(), key=lambda q: -q[1]):
             if total <= 0 or v < 0.05 * total:
                 continue
-            gx, gy, pos, inten, rows = models[k]
-            ps = pos + best
+            gx, gy = models[k][:2]
             w = (gx + best >= p - width) & (gx + best <= p + width)
             mp = float(gx[w][np.argmax(gy[w])] + best) if w.any() else p
-            g = inten * np.exp(-4 * np.log(2) * ((ps - p) / width) ** 2)
-            j = int(np.argmax(g))
-            L, r = comps[k].lines, rows[j]
-            label = f"{L.band[r]} {pos[j]:.3f}：{L.label[r]}" if L.atom else f"{L.band[r]}"
-            pk.candidates.append(Assignment(k, names.get(k, k), v / total, float(pos[j]), label,
-                                            p - mp, L.atom))
-        if pk.candidates and pk.candidates[0].share >= 0.5 and pk.explained >= 0.5:
-            lead[pk.candidates[0].key] += 1
+            pk.candidates.append(assignment(k, p, v / total, p - mp))
+        b = pk.best()
+        if b and INTENSITY_RANGE[0] <= pk.explained <= INTENSITY_RANGE[1] and abs(b.delta) <= tol:
+            pk.status = "match"
+            if b.share >= 0.5:
+                lead[b.key] += 1
         peaks.append(pk)
+    det = [k for k in keys if gain[k] > DETECTION and lead[k] > 0]
+
+    # peaks whose intensity does not agree: candidates with a line at the position
+    rest = [q for q in peaks if q.status != "match"]
+    hits = {}
+    for k in keys:
+        mu = 0.0
+        hits[k] = []
+        for q in rest:
+            chance = _chance(places[k], q.pos, tol, 30 * width, lo, hi)
+            mu += chance
+            if not len(places[k]):
+                continue
+            d = q.pos - places[k][np.argmin(np.abs(places[k] - q.pos))]
+            if abs(d) <= tol and chance <= MAX_CHANCE:
+                hits[k].append((q, float(d), chance))
+        n = len(hits[k])
+        if k not in det and (n < 2 or poisson.sf(n - 1, mu) > 0.01):
+            hits[k] = []
+    count = {k: 0 for k in keys}
+    for q in rest:
+        old = {a.key: a.share for a in q.candidates}
+        q.candidates = [assignment(k, q.pos, old.get(k, 0.0), d, ch)
+                        for k in keys for h, d, ch in hits[k] if h is q]
+        q.candidates.sort(key=lambda a: (a.key not in det, a.chance))
+        if q.candidates:
+            q.status = "position"
+            count[q.candidates[0].key] += 1
 
     cands = []
     for k in keys:
-        c = Candidate(k, names.get(k, k), comps[k].lines.atom, amp.get(k, 0.0), gain[k],
-                      lead[k], detected=gain[k] > DETECTION and lead[k] > 0)
+        c = Candidate(k, names.get(k, short_name(k)), comps[k].lines.atom, amp.get(k, 0.0), gain[k],
+                      lead[k], detected=k in det, positions=count[k])
         c.T = temps[k]
         cands.append(c)
-    cands.sort(key=lambda c: (not c.detected, -c.gain))
+    cands.sort(key=lambda c: (not c.detected, -c.positions if not c.detected else 0, -c.gain))
     weak = [c.name for c in cands if c.gain > DETECTION and not c.detected]
     if weak:
         notes.append("、".join(weak) + "：残差は少し下がりますが，主になるピークがないので"
                      "検出とはしません")
-    und = sum(not q.identified for q in peaks)
+    npos = sum(q.status == "position" for q in peaks)
+    if npos:
+        notes.append(f"{npos} 本のピークは，線の位置は合いますが，強度がモデルと合いません（位置のみ）")
+    und = sum(q.status == "none" for q in peaks)
     if und:
         notes.append(f"{und} 本のピークは，選んだ候補では説明できません（未同定）")
     if refine and det:
@@ -324,17 +415,18 @@ def save_csv(r: Identification, path):
                     f"models {r.shift:+.4g}; noise {r.noise:.4g}"])
         w.writerow(["# candidates: " + "; ".join(
             f"{c.name} ({'detected' if c.detected else 'not detected'}, gain {c.gain:.3g}, "
-            f"{c.peaks} peaks)" for c in r.candidates)])
-        w.writerow(["peak", "height", "S/N", "explained (%)", "rank", "candidate", "share (%)",
-                    "line", "line / band", "peak - model"])
+            f"{c.peaks} peaks, {c.positions} by position only)" for c in r.candidates)])
+        w.writerow(["peak", "height", "S/N", "status", "model / measured (%)", "rank", "candidate", "share (%)",
+                    "line", "line / band", "peak - model", "chance (%)"])
         for p in r.peaks:
             if not p.candidates:
-                w.writerow([f"{p.pos:.4f}", f"{p.height:.4g}", f"{p.snr:.1f}",
-                            f"{100 * p.explained:.0f}", "", "(not identified)", "", "", "", ""])
+                w.writerow([f"{p.pos:.4f}", f"{p.height:.4g}", f"{p.snr:.1f}", p.status,
+                            f"{100 * p.explained:.0f}", "", "(not identified)", "", "", "", "", ""])
             for n, a in enumerate(p.candidates, 1):
-                w.writerow([f"{p.pos:.4f}", f"{p.height:.4g}", f"{p.snr:.1f}",
+                w.writerow([f"{p.pos:.4f}", f"{p.height:.4g}", f"{p.snr:.1f}", p.status,
                             f"{100 * p.explained:.0f}", n, a.name, f"{100 * a.share:.0f}",
-                            f"{a.line_pos:.4f}", a.label, f"{a.delta:+.4f}"])
+                            f"{a.line_pos:.4f}", a.label, f"{a.delta:+.4f}",
+                            f"{100 * a.chance:.1f}" if np.isfinite(a.chance) else ""])
     return path
 
 
@@ -355,17 +447,17 @@ def main(argv=None):
     ap.add_argument("--out", default="peaks.csv")
     a = ap.parse_args(argv)
     x, y = read_spectrum(a.file)
-    names = {s["key"]: s["name"] for s in list_systems()}
     r = identify(x, y, a.candidates, a.fwhm, axis=a.axis, T_rot=a.T_rot, T_vib=a.T_vib,
-                 T_exc=a.T_exc, min_snr=a.min_snr, max_shift=a.max_shift, names=names)
+                 T_exc=a.T_exc, min_snr=a.min_snr, max_shift=a.max_shift)
     print(f"軸のずれ {r.shift:+.4g}")
     for c in r.candidates:
         print(f"{c.name}: {'検出' if c.detected else '検出されず'}（χ² の改善 {c.gain:.3g}，"
-              f"主なピーク {c.peaks} 本）")
+              f"主なピーク {c.peaks} 本，位置のみ {c.positions} 本）")
     for p in r.peaks:
         b = p.best()
         print(f"{p.pos:10.4f}  S/N {p.snr:6.1f}  " +
-              (f"{b.name} {b.label}（{100 * b.share:.0f} %）" if b and p.identified else "未同定"))
+              (f"{STATUS[p.status]}  {b.name} {b.label}（計算/実測 {p.explained:.2f}）"
+               if b else STATUS["none"]))
     for n in r.notes:
         print("注：", n)
     print("書き出し：", save_csv(r, a.out))

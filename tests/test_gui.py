@@ -1204,7 +1204,35 @@ class TestIdentifyPanel(unittest.TestCase):
                 self.assertIsNotNone(r)
                 self.assertEqual([c.key for c in r.candidates if c.detected], ["Ar_I"])
                 self.assertGreater(panel.table.rowCount(), 10)
+                row = [panel.table.item(0, j).text() for j in range(6)]
+                self.assertEqual(row[2], "位置・強度")
+                self.assertTrue(row[3].startswith("Ar I"))
+                self.assertIn("検出されず：", panel.summary.text())
                 self.assertTrue(panel.marks)                    # labels on the plot
+                # the text is beside its line, not on it
+                win.plot.grab()
+                for m in panel.marks:
+                    x0 = m.mapToScene(m.boundingRect().center()).x()
+                    box = m.label.mapRectToScene(m.label.boundingRect())
+                    self.assertGreaterEqual(box.left(), x0 - 1)
+                # the legend is above the plot area, and back in it afterwards
+                def legend_over_plot():
+                    app.processEvents()                         # lay out
+                    a = win.legend.mapRectToScene(win.legend.boundingRect())
+                    vb = win.plot.getViewBox()
+                    return a.bottom() > vb.mapRectToScene(vb.boundingRect()).top() + 1
+                self.assertFalse(legend_over_plot())
+                # one legend entry per species; hiding it hides its lines
+                names = [lab.text for _, lab in win.legend.items]
+                self.assertEqual(names.count("ピーク：Ar I"), 1)
+                item, lines = panel.mark_groups["Ar_I"]
+                item.setVisible(False)                          # what a click on the legend does
+                self.assertFalse(any(m.isVisible() for m in lines))
+                panel.draw_marks()                              # e.g. after a zoom
+                item, lines = panel.mark_groups["Ar_I"]
+                self.assertFalse(any(m.isVisible() for m in lines))
+                win.set_curve_shown("peak:Ar_I", True)
+                self.assertTrue(lines and all(m.isVisible() for m in lines))
                 self.assertTrue(panel.save_btn.isEnabled())
                 n = len(win.parts)
                 panel.add_to_fit()
@@ -1214,5 +1242,8 @@ class TestIdentifyPanel(unittest.TestCase):
                 win.clear_measured()
                 self.assertIsNone(panel.result)
                 self.assertFalse(panel.marks)
+                win.plot.grab()
+                self.assertTrue(legend_over_plot())
+                self.assertFalse(any("ピーク" in lab.text for _, lab in win.legend.items))
             finally:
                 win.close()
