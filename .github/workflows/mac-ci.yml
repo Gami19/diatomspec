@@ -53,7 +53,8 @@ jobs:
           SHA256="${ZIP}.sha256"
           test -f "$ZIP"
           test -f "$SHA256"
-          shasum -a 256 -c "$SHA256"
+          # Checksum file lists the zip basename; verify from dist/.
+          (cd dist && shasum -a 256 -c "$(basename "$SHA256")")
           echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"
           echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
