@@ -42,6 +42,7 @@ from scipy.optimize import lsq_linear
 from scipy.signal import find_peaks as _find_peaks
 from scipy.stats import poisson
 
+from .cards import PREFIX, is_user
 from .fit import DETECTION, fit_spectrum, noise_level, read_spectrum, system_component
 from .spectrum import convolve_lines
 
@@ -53,6 +54,8 @@ STATUS = {"match": "位置・強度", "position": "位置のみ", "none": "未�
 
 def short_name(key: str) -> str:
     """'Ar_I' -> 'Ar I', 'N2p_FNS' -> 'N2+ FNS'."""
+    if is_user(key):                               # a card: its name
+        return key[len(PREFIX):].replace("_", " ")
     head, _, tail = key.partition("_")
     if len(head) > 1 and head.endswith("p"):
         head = head[:-1] + "+"

@@ -32,6 +32,9 @@ class IdentifyWorker(QtCore.QThread):
             self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
 
 
+KIND = Qt.ItemDataRole.UserRole + 1          # (kind, user) of a candidate
+
+
 def short_label(a: identify.Assignment) -> str:
     """Text next to a peak: 'Ar I 811.53' or 'N2 SPS (0,0)'."""
     return f"{short_name(a.key)} " + (f"{a.line_pos:.2f}" if a.atom else a.label.split(" ")[-1])
@@ -46,26 +49,14 @@ class IdentifyPanel(W.QGroupBox):
         self.main = main
         self.result = None
         self.worker = None
-        self.full_names = {q["key"]: q["name"] for q in systems.list_systems()}
         self.marks = []                 # lines with labels on the plot
         self.mark_groups = {}           # key: (legend item, [lines])
         self.cands = W.QListWidget()
         self.cands.setFixedHeight(150)
         self.cands.setToolTip("ピークの候補にする原子・分子の発光系にチェックを入れます")
-        atoms = False
-        for s in systems.list_systems():
-            if s.get("kind") == "atom" and not atoms:
-                sep = W.QListWidgetItem("── 原子・イオン ──")
-                sep.setFlags(Qt.ItemFlag.NoItemFlags)
-                self.cands.addItem(sep)
-                atoms = True
-            it = W.QListWidgetItem(s["name"])
-            it.setData(Qt.ItemDataRole.UserRole, s["key"])
-            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Unchecked)
-            self.cands.addItem(it)
+        self.fill()
         self.cand_filter = W.QLineEdit()
-        self.cand_filter.setPlaceholderText("絞り込み（例：N2，Ar，原子）")
+        self.cand_filter.setPlaceholderText("絞り込み（例：N2，Ar，原子，自作）")
         self.cand_filter.textChanged.connect(self.filter_candidates)
         self.from_fit = W.QPushButton("フィットの系を候補に")
         self.from_fit.setToolTip("「同時にフィットする発光系」の一覧にある系にチェックを入れます")
@@ -138,6 +129,30 @@ class IdentifyPanel(W.QGroupBox):
         self.save_btn.clicked.connect(self.save)
 
     # ------------------------------------------------------------ candidates
+    def fill(self, renamed=None):
+        """List the systems in use; checks stay. renamed: (old key, new key) of a card."""
+        from .gui import system_groups
+        self.full_names = {q["key"]: q["name"] for q in systems.list_systems()}
+        checked = set(self.checked())
+        if renamed and renamed[0] in checked:
+            checked.add(renamed[1])
+        self.cands.clear()
+        for head, group in system_groups():
+            if self.cands.count():
+                sep = W.QListWidgetItem(f"── {head} ──")
+                sep.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.cands.addItem(sep)
+            for s in group:
+                it = W.QListWidgetItem(s["name"])
+                it.setData(Qt.ItemDataRole.UserRole, s["key"])
+                it.setData(KIND, (s["kind"], s["user"]))
+                it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Checked if s["key"] in checked
+                                 else Qt.CheckState.Unchecked)
+                self.cands.addItem(it)
+        if hasattr(self, "cand_filter"):
+            self.filter_candidates(self.cand_filter.text())
+
     def items(self):
         return [self.cands.item(i) for i in range(self.cands.count())
                 if self.cands.item(i).data(Qt.ItemDataRole.UserRole)]
@@ -158,18 +173,23 @@ class IdentifyPanel(W.QGroupBox):
     def filter_candidates(self, text):
         words = text.lower().split()
         atom_word = any(w in ("原子", "atom") for w in words)
-        words = [w for w in words if w not in ("原子", "atom")]
-        atoms = False
+        own_word = "自作" in words
+        words = [w for w in words if w not in ("原子", "atom", "自作")]
+        head = None                             # heading, shown if something below it is
         for i in range(self.cands.count()):
             it = self.cands.item(i)
             key = it.data(Qt.ItemDataRole.UserRole)
             if not key:
-                atoms = True
-                it.setHidden(bool(words) and not atom_word)
+                head = it
+                it.setHidden(True)
                 continue
+            kind, user = it.data(KIND)
             hay = f"{it.text()} {key}".lower()
-            ok = all(w in hay for w in words) and (atoms or not atom_word)
+            ok = all(w in hay for w in words) and (kind == "atom" or not atom_word) \
+                and (user or not own_word)
             it.setHidden(not ok)
+            if ok and head is not None:
+                head.setHidden(False)
 
     # ------------------------------------------------------------ run
     def task(self):
@@ -385,7 +405,11 @@ class IdentifyPanel(W.QGroupBox):
         for c in r.candidates:
             if not c.detected or c.key in have:
                 continue
-            cfg = systems.load_system(c.key)
+            try:
+                cfg = systems.load_system(c.key)
+            except KeyError as exc:                 # the card was deleted or renamed since
+                self.main.error("フィットの一覧へ", str(exc.args[0]))
+                continue
             T, Tv = (float(c.T[0]), float(c.T[1])) if np.isfinite(c.T[0]) else (1000.0, 4000.0)
             self.main._append_part(dict(name=c.key, cfg=cfg, method="B", T_rot=T,
                                         T_vib=Tv if np.isfinite(Tv) else T),

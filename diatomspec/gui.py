@@ -28,7 +28,7 @@ except ImportError as exc:  # pragma: no cover
     raise SystemExit("The GUI needs PySide6 and pyqtgraph:  pip install \"diatomspec[gui]\""
                      f"\n({exc})")
 
-from . import __version__, systems
+from . import __version__, cards, systems
 from .cli import compute_rows
 from . import calibrate
 from .saturation import detect_saturation, detect_saturation_image
@@ -117,14 +117,23 @@ def scale_to(measured, model):
 SPECTRUM_SUFFIXES = (".csv", ".txt", ".dat", ".asc", ".tsv", ".dac")
 
 
-def fill_systems(box):
-    """Molecular band systems, a separator, then the atomic line lists."""
-    atoms = False
-    for s in systems.list_systems():
-        if s.get("kind") == "atom" and not atoms:
+def system_groups(keep=None):
+    """Systems in use as [(heading, entries)]: molecules, atoms, the user's cards.
+    keep: key of a system that is listed even if it has been taken out."""
+    lst = [s for s in systems.list_systems() if s["enabled"] or s["key"] == keep]
+    groups = [("分子", [s for s in lst if s["kind"] == "molecule" and not s["user"]]),
+              ("原子・イオン", [s for s in lst if s["kind"] == "atom" and not s["user"]]),
+              ("自作カード", [s for s in lst if s["user"]])]
+    return [g for g in groups if g[1]]
+
+
+def fill_systems(box, keep=None):
+    """Molecular band systems, the atomic line lists and the user's cards, separated."""
+    for i, (_, group) in enumerate(system_groups(keep)):
+        if i:
             box.insertSeparator(box.count())
-            atoms = True
-        box.addItem(s["name"], s["key"])
+        for s in group:
+            box.addItem(s["name"] + ("（自作）" if s["user"] else ""), s["key"])
 
 
 def link_x(a, b):
@@ -204,7 +213,9 @@ class Worker(QtCore.QThread):
                 _, rows = compute_rows(self.cfg, self.method)
             notes = sorted({str(w.message) for w in caught if w.category is UserWarning})
             if not rows:
-                raise ValueError("線が1本も得られませんでした．振動準位の範囲を確かめてください．")
+                raise ValueError("この相対強度の決め方に必要な値（A 係数・E_k・g_k，または相対強度）を持つ"
+                                 "線がありません．" if "atom" in self.cfg else
+                                 "線が1本も得られませんでした．振動準位の範囲を確かめてください．")
             self.finished_ok.emit(LineArrays(rows), time.perf_counter() - t0, notes)
         except Exception as exc:
             self.failed.emit(str(exc) or type(exc).__name__, traceback.format_exc())
@@ -416,7 +427,8 @@ class MainWindow(QtWidgets.QMainWindow):
     fitted = QtCore.Signal()        # no fit is running any more
     calibrated = QtCore.Signal()    # no calibration is running any more
 
-    def __init__(self, system="N2_SPS", toml=None):
+    def __init__(self, system=None, toml=None):
+        """system: key of the first system (None: N2_SPS, or the first one in use)."""
         super().__init__()
         self.setWindowTitle("diatomspec")
         self.resize(1280, 860)
@@ -428,6 +440,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.preview = self.folder = self.saturation = None
         self.streak = self.streak_range = self.streak_key = None
         self.sat_regions = []
+        self.card_window = None
         self.line_cache, self.parts, self.part_curves = {}, [], []
         self.axis = "wavelength_air"
         self.again = False
@@ -455,11 +468,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if not self.load_toml(toml):
                 raise SystemExit(f"cannot read {toml}")
         else:
-            i = self.system.findData(system)
-            if i < 0:
+            if system is None:
+                off = cards.switched_off()
+                groups = system_groups() if "N2_SPS" in off else []
+                system = groups[0][1][0]["key"] if groups else "N2_SPS"
+            if not self.open_system(system):
                 raise SystemExit(f"unknown system {system!r}")
-            self.system.setCurrentIndex(i)
-            self.on_system()
 
     def _timer(self, ms, slot):
         t = QtCore.QTimer(self)
@@ -486,7 +500,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         g1 = W.QGroupBox("発光系")
         f = W.QFormLayout(g1)
-        f.addRow(self.system)
+        self.cards_btn = W.QPushButton("カード…")
+        self.cards_btn.setToolTip("一覧に出す発光系を選んだり，自分の輝線のカードを登録したりします")
+        h = W.QHBoxLayout()
+        h.addWidget(self.system, 1)
+        h.addWidget(self.cards_btn)
+        f.addRow(h)
         f.addRow("v′", self.vu)
         f.addRow("v″", self.vl)
         f.addRow("J の上限", self.jmax)
@@ -795,6 +814,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
 
         self.system.activated.connect(self.on_system)
+        self.cards_btn.clicked.connect(self.show_cards)
         self.run_btn.clicked.connect(self.compute)
         for w in (self.vu, self.vl):
             w.returnPressed.connect(self.compute)
@@ -981,6 +1001,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.streak_win.draw_series()
         if hasattr(self, "transport"):
             self.transport.apply_theme()
+        if self.card_window is not None:
+            self.card_window.rebuild()
 
     def switch_theme(self):
         self.apply_theme("light" if self.act_light.isChecked() else "dark")
@@ -998,6 +1020,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.menuBar().addMenu("ファイル(&F)")
         self._action(m, "入力ファイル（TOML）を開く…", self.open_toml, "Ctrl+O")
         self._action(m, "実測スペクトルを読み込む…", self.open_measured, "Ctrl+M")
+        self._action(m, "発光系のカード…", self.show_cards, "Ctrl+K")
         m.addSeparator()
         self._action(m, "作業状態を開く…", self.open_session, "Ctrl+Shift+O")
         self._action(m, "作業状態を保存…", self.save_session, "Ctrl+Shift+S")
@@ -1021,6 +1044,55 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_system(self, *_):
         key = self.system.currentData()
         self.set_config(systems.load_system(key) if key else self.file_cfg)
+
+    def show_cards(self, *_):
+        """The card window: systems in use, the user's own cards."""
+        from .cards_gui import CardWindow
+        if self.card_window is None:
+            self.card_window = CardWindow(self)
+        else:
+            self.card_window.rebuild()
+        self.card_window.show()
+        self.card_window.raise_()
+        self.card_window.activateWindow()
+
+    def open_system(self, key) -> bool:
+        """Choose a system by key, also one that has been taken out. False: unknown."""
+        i = self.system.findData(key) if key else -1
+        if i < 0:
+            if key not in {s["key"] for s in systems.list_systems()}:
+                return False
+            self.refresh_systems(keep=key)
+            i = self.system.findData(key)
+        self.system.setCurrentIndex(i)
+        self.on_system()
+        return True
+
+    def refresh_systems(self, renamed=None, keep=None):
+        """Fill the lists of systems again after the cards have changed.  The system of
+        the calculation stays, also when it has been taken out.
+        renamed: (old key, new key) of a card; keep: a key to list in any case."""
+        key, text = self.system.currentData(), self.system.currentText()
+        name = self.system.itemText(0) if self.system.itemData(0) == "" else None
+        known = {s["key"] for s in systems.list_systems()}
+        if renamed and key == renamed[0]:
+            key = renamed[1]
+        if key and key not in known:            # the card was deleted: go on with its data
+            self.file_cfg, name, key = self.cfg, text, ""
+        with QtCore.QSignalBlocker(self.system):
+            self.system.clear()
+            if name is not None:
+                self.system.addItem(name, "")
+            fill_systems(self.system, keep or key)
+            self.system.setCurrentIndex(max(0, self.system.findData(key)))
+        part = self.part_box.currentData()
+        self.part_box.clear()
+        fill_systems(self.part_box)
+        self.part_box.setCurrentIndex(max(0, self.part_box.findData(part)))
+        self.part_add.setEnabled(self.part_box.count() > 0)
+        self.ident.fill(renamed)
+        if keep is None and cards.is_user(key) and systems.load_system(key) != self.cfg:
+            self.on_system()                    # the card in use was edited
 
     def open_toml(self):
         p, _ = QtWidgets.QFileDialog.getOpenFileName(self, "入力ファイル", "", "TOML (*.toml)")
@@ -1092,7 +1164,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.form_temp.labelForField(self.trot).setText("励起温度" if atom else "回転温度")
         self.trot.setToolTip("原子の線：上準位の分布をこの温度のボルツマン分布とします" if atom else "")
         if atom:
+            own = isinstance(cfg["atom"].get("lines"), list)       # a card with its own lines
             with QtCore.QSignalBlocker(self.atom_int):
+                self.atom_int.setItemText(1, "登録した相対強度" if own
+                                          else "NIST の相対強度（光源に依存）")
                 self.atom_int.setCurrentIndex(max(0, self.atom_int.findData(
                     cfg["atom"].get("intensity", "boltzmann"))))
             self.trot.setEnabled(self.atom_int.currentData() == "boltzmann")
@@ -1644,6 +1719,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def add_part(self, *_):
         key = self.part_box.currentData()
+        if not key:
+            return
         cfg = systems.load_system(key)
         sim = cfg["simulation"]
         T = float(sim.get("T_rot", 1000.0))
@@ -2632,7 +2709,10 @@ class MainWindow(QtWidgets.QMainWindow):
             lamp = dict(file=ref(self.lamp_path), use=self.lamp.used)
         return {
             "diatomspec_session": 1, "version": __version__,
-            "calc": dict(system=key or None, cfg=None if key else self.file_cfg,
+            # a card of the user goes along: it may be changed, or missing on another PC
+            "calc": dict(system=key or None,
+                         cfg=self.cfg if cards.is_user(key) else None if key else self.file_cfg,
+                         atom_intensity=self.atom_int.currentData(),
                          label=self.system.currentText(), v_upper=self.vu.text(),
                          v_lower=self.vl.text(), Jmax=self.jmax.value(),
                          T_rot=self.trot.value(), T_vib=self.tvib.value(),
@@ -2721,9 +2801,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _apply_session(self, d, find):
         c = d.get("calc", {})
         # ---- calculation
-        if c.get("system") and self.system.findData(c["system"]) >= 0:
-            self.system.setCurrentIndex(self.system.findData(c["system"]))
-            self.set_config(systems.load_system(c["system"]))
+        key, same = c.get("system"), True
+        if cards.is_user(key) and c.get("cfg"):    # the same card here, or the saved one
+            try:
+                same = systems.load_system(key) == c["cfg"]
+            except (KeyError, ValueError, OSError):
+                same = False
+        if key and same and self.open_system(key):
+            pass
         elif c.get("cfg"):
             self.file_cfg = c["cfg"]
             if self.system.itemData(0):
@@ -2734,6 +2819,10 @@ class MainWindow(QtWidgets.QMainWindow):
         widgets = (self.axis_box, self.profile, self.use_pop, self.lo, self.hi, self.vu,
                    self.vl, self.jmax, self.trot, self.tvib, self.fwhm, self.fwhm_l)
         blockers = [QtCore.QSignalBlocker(w) for w in widgets]
+        if "atom" in self.cfg and self.atom_int.findData(c.get("atom_intensity")) >= 0:
+            with QtCore.QSignalBlocker(self.atom_int):
+                self.atom_int.setCurrentIndex(self.atom_int.findData(c["atom_intensity"]))
+            self.trot.setEnabled(self.atom_int.currentData() == "boltzmann")
         self.vu.setText(c.get("v_upper", self.vu.text()))
         self.vl.setText(c.get("v_lower", self.vl.text()))
         self.jmax.setValue(int(c.get("Jmax", self.jmax.value())))
@@ -2966,7 +3055,7 @@ def main(argv=None, splash=None):
     one before the heavy modules load); otherwise one is shown here."""
     ap = argparse.ArgumentParser(description="diatomspec GUI")
     ap.add_argument("input", nargs="?", help="TOML input file, or a saved work state (.json)")
-    ap.add_argument("--system", default="N2_SPS", help="built-in band system")
+    ap.add_argument("--system", help="key of a system or of a card (default: N2_SPS)")
     ap.add_argument("--no-splash", action="store_true", help="起動画面を出さない")
     a = ap.parse_args(argv)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
