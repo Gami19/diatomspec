@@ -6,14 +6,24 @@ on:
   pull_request:
     branches: [main, master]
 
+# Least privilege by default; elevated only where attestation needs them.
+permissions:
+  contents: read
+
 jobs:
   test-and-build:
     runs-on: macos-15
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
 
@@ -40,13 +50,26 @@ jobs:
         run: |
           VERSION="$(python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")"
           ZIP="dist/diatomspec-${VERSION}-macos-arm64.zip"
+          SHA256="${ZIP}.sha256"
           test -f "$ZIP"
+          test -f "$SHA256"
+          shasum -a 256 -c "$SHA256"
           echo "zip=${ZIP}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Upload macOS artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diatomspec-${{ steps.artifact.outputs.version }}-macos-arm64
-          path: ${{ steps.artifact.outputs.zip }}
+          path: |
+            ${{ steps.artifact.outputs.zip }}
+            ${{ steps.artifact.outputs.sha256 }}
           if-no-files-found: error
+
+      # OIDC attestations are unavailable for external fork PRs; skip there.
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.artifact.outputs.zip }}

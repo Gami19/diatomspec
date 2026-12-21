@@ -255,4 +255,17 @@ done
 [[ -n "$DATA_ROOT" ]] || fail "frozen layout missing diatomspec/data/{atoms/Ar_I.csv,systems/Ar_I.toml,coverage.json}"
 echo "  data_dir layout: $DATA_ROOT/diatomspec/data"
 
+# SHA-256 of the distributable zip (written by tools/build_app.sh).
+VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST" 2>/dev/null || true)"
+[[ -n "$VERSION" ]] || fail "could not read CFBundleShortVersionString for checksum check"
+ZIP="${ROOT}/dist/diatomspec-${VERSION}-macos-arm64.zip"
+SHA256="${ZIP}.sha256"
+[[ -f "$ZIP" ]] || fail "missing distributable archive: $ZIP"
+[[ -f "$SHA256" ]] || fail "missing checksum file: $SHA256"
+echo "Verifying SHA-256: $(basename "$SHA256")"
+(
+  cd "$(dirname "$ZIP")"
+  shasum -a 256 -c "$(basename "$SHA256")"
+)
+
 echo "verify_app: OK ($APP)"
