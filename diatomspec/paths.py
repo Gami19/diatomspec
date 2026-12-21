@@ -24,5 +24,5 @@ def package_dir() -> pathlib.Path:
 
 
 def data_dir() -> pathlib.Path:
-    """``diatomspec/data`` (``systems/``, ``atoms/``, ``icon.png``)."""
+    """``diatomspec/data`` (``systems/``, ``atoms/``, ``coverage.json``, ``icon.png``)."""
     return package_dir() / "data"

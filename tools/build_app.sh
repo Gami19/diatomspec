@@ -61,6 +61,7 @@ done
   --paths . \
   --add-data "${ROOT}/diatomspec/data/systems:diatomspec/data/systems" \
   --add-data "${ROOT}/diatomspec/data/atoms:diatomspec/data/atoms" \
+  --add-data "${ROOT}/diatomspec/data/coverage.json:diatomspec/data" \
   --add-data "${ROOT}/diatomspec/data/icon.png:diatomspec/data" \
   --icon "$ICNS" \
   --exclude-module matplotlib \
@@ -74,7 +75,11 @@ done
   --hidden-import scipy.constants \
   --hidden-import scipy.signal \
   --hidden-import scipy.ndimage \
+  --hidden-import scipy.stats \
   --hidden-import diatomspec.identify_gui \
+  --hidden-import diatomspec.cards_gui \
+  --hidden-import diatomspec.molcards_gui \
+  --hidden-import diatomspec.picker \
   --hidden-import logging \
   --specpath build \
   tools/gui_main.py

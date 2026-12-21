@@ -96,7 +96,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Diatomic spectrum from spectroscopic constants")
     ap.add_argument("input", nargs="?", help="TOML input file (or use --system)")
     ap.add_argument("--system", help="built-in band system, e.g. OH_AX (see --list-systems)")
-    ap.add_argument("--list-systems", action="store_true", help="list built-in band systems")
+    ap.add_argument("--list-systems", action="store_true", help="list the built-in systems and the user's cards")
     ap.add_argument("--T-rot", type=float, help="rotational temperature (K)")
     ap.add_argument("--T-vib", type=float, help="vibrational temperature (K)")
     ap.add_argument("--fwhm", type=float, help="instrument FWHM in axis units")
@@ -110,7 +110,7 @@ def main(argv=None):
     if a.list_systems:
         from .systems import list_systems
         for s in list_systems():
-            lo, hi = s["range"]
+            lo, hi = s["range"] or (0, 0)
             unit = "cm-1" if s["axis"] == "wavenumber" else "nm"
             print(f"{s['key']:<24} {lo:g}-{hi:g} {unit:<5} {s['name']}")
         return

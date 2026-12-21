@@ -50,6 +50,7 @@ fi
 # Embedded package data (PyInstaller MEIPASS / Frameworks / Resources layouts).
 FOUND_SYSTEMS=0
 FOUND_ATOMS=0
+FOUND_COVERAGE=0
 FOUND_ICON=0
 while IFS= read -r -d '' f; do
   FOUND_SYSTEMS=1
@@ -60,11 +61,16 @@ while IFS= read -r -d '' f; do
   break
 done < <(find "$APP/Contents" -path "*/diatomspec/data/atoms/*.csv" -print0 2>/dev/null)
 while IFS= read -r -d '' f; do
+  FOUND_COVERAGE=1
+  break
+done < <(find "$APP/Contents" -path "*/diatomspec/data/coverage.json" -print0 2>/dev/null)
+while IFS= read -r -d '' f; do
   FOUND_ICON=1
   break
 done < <(find "$APP/Contents" -path "*/diatomspec/data/icon.png" -print0 2>/dev/null)
 [[ "$FOUND_SYSTEMS" -eq 1 ]] || fail "embedded data/systems/*.toml not found"
 [[ "$FOUND_ATOMS" -eq 1 ]] || fail "embedded data/atoms/*.csv not found"
+[[ "$FOUND_COVERAGE" -eq 1 ]] || fail "embedded data/coverage.json not found"
 [[ "$FOUND_ICON" -eq 1 ]] || fail "embedded data/icon.png not found"
 # Spot-check a few well-known systems and atomic line lists.
 for key in N2_SPS OH_AX CN_violet; do
@@ -128,19 +134,19 @@ echo "  imported bolos.solver from ${BOLOS_FILE}"
 [[ "$BOLOS_FILE" == *.py ]] || fail "bolos.solver did not load from a plain .py file"
 [[ "$BOLOS_FILE" == *"/diatomspec/_vendor/bolos/"* ]] || fail "bolos.solver path is not under _vendor/bolos"
 
-# scipy.signal / scipy.ndimage: collected as package trees (extensions on disk).
-echo "Smoke test: scipy.signal / scipy.ndimage present in the bundle"
-for pkg in signal ndimage; do
+# scipy.signal / scipy.ndimage / scipy.stats: collected as package trees (extensions on disk).
+echo "Smoke test: scipy.signal / scipy.ndimage / scipy.stats present in the bundle"
+for pkg in signal ndimage stats; do
   find "$APP/Contents" -path "*/scipy/${pkg}/*" 2>/dev/null | grep -q . \
     || fail "scipy/${pkg} not found in bundle (hidden-import / collect)"
   echo "  found scipy/${pkg}/"
 done
 
-# atoms + identify_gui (+ scipy submodules) must be in the PYZ or as collected modules.
+# atoms + GUI modules (+ scipy submodules) must be in the PYZ or as collected modules.
 # Host Python cannot import PYZ entries; inspect the archive TOC instead.
 # PyInstaller 6 onedir/macOS embeds the CArchive (and PYZ) in Contents/MacOS/<exe>,
 # so a glob of *.pyz files on disk is not enough.
-echo "Smoke test: atoms / identify_gui / scipy.signal / scipy.ndimage in PyInstaller archive"
+echo "Smoke test: atoms / identify_gui / cards_gui / molcards_gui / picker in PyInstaller archive"
 "$PYTHON" -c "
 import sys
 from pathlib import Path
@@ -191,11 +197,17 @@ if not pyz_found:
     sys.exit(1)
 
 # Collected as loose .py / .pyc outside the PYZ (rare, but accept).
-for p in app.rglob('identify_gui.py*'):
-    names.add('diatomspec.identify_gui')
-for p in app.rglob('atoms.py*'):
-    if 'diatomspec' in p.parts:
-        names.add('diatomspec.atoms')
+for mod, pattern in (
+    ('diatomspec.identify_gui', 'identify_gui.py*'),
+    ('diatomspec.cards_gui', 'cards_gui.py*'),
+    ('diatomspec.molcards_gui', 'molcards_gui.py*'),
+    ('diatomspec.picker', 'picker.py*'),
+    ('diatomspec.atoms', 'atoms.py*'),
+):
+    for p in app.rglob(pattern):
+        if 'diatomspec' in p.parts or mod != 'diatomspec.atoms':
+            names.add(mod)
+            break
 
 def present(mod: str) -> bool:
     if mod in names:
@@ -203,8 +215,14 @@ def present(mod: str) -> bool:
     prefix = mod + '.'
     return any(n == mod or str(n).startswith(prefix) for n in names)
 
-required = ('diatomspec.atoms', 'diatomspec.identify_gui')
-optional_pyz = ('scipy.signal', 'scipy.ndimage')  # often only as package dirs (checked above)
+required = (
+    'diatomspec.atoms',
+    'diatomspec.identify_gui',
+    'diatomspec.cards_gui',
+    'diatomspec.molcards_gui',
+    'diatomspec.picker',
+)
+optional_pyz = ('scipy.signal', 'scipy.ndimage', 'scipy.stats')  # often only as package dirs
 hard = [m for m in required if not present(m)]
 if hard:
     print('missing from PYZ/collected modules: ' + ', '.join(hard), file=sys.stderr)
@@ -218,8 +236,8 @@ for m in optional_pyz:
         print(f'  ok (package dir): {m}')
 "
 
-# Frozen data layout expected by diatomspec.paths.data_dir() / atoms.DATA.
-echo "Smoke test: frozen data_dir layout (systems + atoms under MEIPASS diatomspec/data)"
+# Frozen data layout expected by diatomspec.paths.data_dir() / atoms.DATA / systems.COVERAGE.
+echo "Smoke test: frozen data_dir layout (systems + atoms + coverage under MEIPASS diatomspec/data)"
 DATA_ROOT=""
 for cand in \
   "$MEIPASS" \
@@ -227,12 +245,14 @@ for cand in \
   "$APP/Contents/Resources" \
   "$APP/Contents/MacOS"
 do
-  if [[ -f "$cand/diatomspec/data/atoms/Ar_I.csv" && -f "$cand/diatomspec/data/systems/Ar_I.toml" ]]; then
+  if [[ -f "$cand/diatomspec/data/atoms/Ar_I.csv" \
+     && -f "$cand/diatomspec/data/systems/Ar_I.toml" \
+     && -f "$cand/diatomspec/data/coverage.json" ]]; then
     DATA_ROOT="$cand"
     break
   fi
 done
-[[ -n "$DATA_ROOT" ]] || fail "frozen layout missing diatomspec/data/{atoms/Ar_I.csv,systems/Ar_I.toml}"
+[[ -n "$DATA_ROOT" ]] || fail "frozen layout missing diatomspec/data/{atoms/Ar_I.csv,systems/Ar_I.toml,coverage.json}"
 echo "  data_dir layout: $DATA_ROOT/diatomspec/data"
 
 echo "verify_app: OK ($APP)"

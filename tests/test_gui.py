@@ -122,8 +122,7 @@ class TestWindow(unittest.TestCase):
             w.load_measured(p)
             w.trot.set(500)
             w.add_current()
-            w.part_box.setCurrentIndex(w.part_box.findData("N2_SPS"))
-            w.add_part()
+            w.add_part("N2_SPS")
             w.remove_part()                       # nothing selected: nothing removed
             self.assertEqual(len(w.parts), 2)
             w.part_list.setCurrentRow(1)
@@ -389,8 +388,7 @@ class TestSessionAndSaturation(unittest.TestCase):
                 win.load_lamp(str(d / "data" / "hg.csv"))
                 win.show_lamp_table()
                 win.cal_table.item(0, 0).setCheckState(QtCore.Qt.CheckState.Unchecked)
-                win.part_box.setCurrentIndex(win.part_box.findData("N2p_FNS"))
-                win.add_part()
+                win.add_part("N2p_FNS")
                 win.fit_excl.setText("390-392")
                 win.set_folder(str(d / "data"), remember=False)
                 f = d / "work.json"
@@ -517,8 +515,7 @@ class TestStreakWindow(unittest.TestCase):
                 # time runs downwards (0 at the top)
                 self.assertTrue(sw.img_plot.getViewBox().yInverted())
                 # fits over time with the settings of the main window
-                win.part_box.setCurrentIndex(win.part_box.findData("N2_SPS"))
-                win.add_part()
+                win.add_part("N2_SPS")
                 sw.s_from.setValue(0)
                 sw.s_to.setValue(4)
                 sw.s_width.setValue(2)
@@ -589,8 +586,7 @@ class TestSensitivityBands(unittest.TestCase):
                 win.fwhm.set(0.2)
                 win.load_measured(str(d / "s.csv"))
                 for k in ("N2_SPS", "N2p_FNS"):
-                    win.part_box.setCurrentIndex(win.part_box.findData(k))
-                    win.add_part()
+                    win.add_part(k)
                 win.cal_sdeg.setCurrentIndex(win.cal_sdeg.findData(2))
                 win.cal_ssel.setCurrentIndex(win.cal_ssel.findData("strength"))
                 win.calibrate_sensitivity()
@@ -1213,11 +1209,6 @@ class TestIdentifyPanel(unittest.TestCase):
                 panel.refine.setChecked(False)
                 panel.set_checked(["Ar_I", "Ne_I", "Kr_I"])
                 self.assertEqual(sorted(panel.checked()), ["Ar_I", "Kr_I", "Ne_I"])
-                panel.cand_filter.setText("原子")              # molecules hidden
-                hidden = [panel.cands.item(i).isHidden() for i in range(panel.cands.count())
-                          if panel.cands.item(i).data(QtCore.Qt.ItemDataRole.UserRole) == "N2_SPS"]
-                self.assertEqual(hidden, [True])
-                panel.cand_filter.setText("")
                 panel.run()
                 for _ in range(3000):
                     app.processEvents()
@@ -1228,7 +1219,35 @@ class TestIdentifyPanel(unittest.TestCase):
                 self.assertIsNotNone(r)
                 self.assertEqual([c.key for c in r.candidates if c.detected], ["Ar_I"])
                 self.assertGreater(panel.table.rowCount(), 10)
+                row = [panel.table.item(0, j).text() for j in range(6)]
+                self.assertEqual(row[2], "位置・強度")
+                self.assertTrue(row[3].startswith("Ar I"))
+                self.assertIn("検出されず：", panel.summary.text())
                 self.assertTrue(panel.marks)                    # labels on the plot
+                # the text is beside its line, not on it
+                win.plot.grab()
+                for m in panel.marks:
+                    x0 = m.mapToScene(m.boundingRect().center()).x()
+                    box = m.label.mapRectToScene(m.label.boundingRect())
+                    self.assertGreaterEqual(box.left(), x0 - 1)
+                # the legend is above the plot area, and back in it afterwards
+                def legend_over_plot():
+                    app.processEvents()                         # lay out
+                    a = win.legend.mapRectToScene(win.legend.boundingRect())
+                    vb = win.plot.getViewBox()
+                    return a.bottom() > vb.mapRectToScene(vb.boundingRect()).top() + 1
+                self.assertFalse(legend_over_plot())
+                # one legend entry per species; hiding it hides its lines
+                names = [lab.text for _, lab in win.legend.items]
+                self.assertEqual(names.count("ピーク：Ar I"), 1)
+                item, lines = panel.mark_groups["Ar_I"]
+                item.setVisible(False)                          # what a click on the legend does
+                self.assertFalse(any(m.isVisible() for m in lines))
+                panel.draw_marks()                              # e.g. after a zoom
+                item, lines = panel.mark_groups["Ar_I"]
+                self.assertFalse(any(m.isVisible() for m in lines))
+                win.set_curve_shown("peak:Ar_I", True)
+                self.assertTrue(lines and all(m.isVisible() for m in lines))
                 self.assertTrue(panel.save_btn.isEnabled())
                 n = len(win.parts)
                 panel.add_to_fit()
@@ -1238,5 +1257,8 @@ class TestIdentifyPanel(unittest.TestCase):
                 win.clear_measured()
                 self.assertIsNone(panel.result)
                 self.assertFalse(panel.marks)
+                win.plot.grab()
+                self.assertTrue(legend_over_plot())
+                self.assertFalse(any("ピーク" in lab.text for _, lab in win.legend.items))
             finally:
                 win.close()

@@ -17,18 +17,26 @@ class TestPaths(unittest.TestCase):
         self.assertTrue((p / "systems.py").is_file())
         self.assertTrue((p / "data" / "icon.png").is_file())
 
-    def test_data_dir_has_systems_atoms_and_icon(self):
+    def test_data_dir_has_systems_atoms_coverage_and_icon(self):
         d = paths.data_dir()
         self.assertTrue((d / "icon.png").is_file())
+        self.assertTrue((d / "coverage.json").is_file())
         self.assertTrue((d / "systems" / "N2_SPS.toml").is_file())
         self.assertTrue((d / "atoms" / "Ar_I.csv").is_file())
         self.assertEqual(systems.DATA.resolve(), (d / "systems").resolve())
+        self.assertEqual(systems.COVERAGE.resolve(), (d / "coverage.json").resolve())
         self.assertEqual(atoms.DATA.resolve(), (d / "atoms").resolve())
 
     def test_atoms_data_uses_data_dir(self):
         """atoms.DATA must follow paths.data_dir() (frozen .app / .exe safe)."""
         self.assertEqual(atoms.DATA, paths.data_dir() / "atoms")
         self.assertTrue((atoms.DATA / "H_I.csv").is_file())
+
+    def test_systems_coverage_uses_data_dir(self):
+        """systems.DATA / COVERAGE must follow paths.data_dir() (frozen .app / .exe safe)."""
+        self.assertEqual(systems.DATA, paths.data_dir() / "systems")
+        self.assertEqual(systems.COVERAGE, paths.data_dir() / "coverage.json")
+        self.assertTrue(systems.COVERAGE.is_file())
 
     def test_frozen_meipass_layout(self):
         with mock.patch.object(sys, "frozen", True, create=True):
