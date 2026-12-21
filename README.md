@@ -41,7 +41,7 @@ python -m unittest discover -s tests -t .
 
 ![GUI](docs/gui.png)
 
-**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.9.0-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。起動すると、読み込みの間は小さな起動画面（ロゴ、版、読み込みの状況）が出ます。出したくないときは `diatomspec.exe --no-splash` です。
+**Windows で Python なしで使う**：[Releases](https://github.com/keipero/diatomspec/releases) から `diatomspec-1.9.1-win64.zip` をダウンロードし、すべて展開してから `diatomspec.exe` を起動します。コード署名はしていないので、初回に Windows の警告が出ることがあります。起動すると、読み込みの間は小さな起動画面（ロゴ、版、読み込みの状況）が出ます。出したくないときは `diatomspec.exe --no-splash` です。
 
 **Python から使う**（リポジトリのフォルダで）：
 
@@ -401,6 +401,7 @@ python -m diatomspec --system NH_AX --T-rot 3000 --fwhm 0.05 --plot nh.png
   | `H2_Fulcher` | 2-2 帯の Q 線 4 本（Crosswhite 1972、Anguš 2012 の引用） | rms 0.021 nm、最大 0.034 nm |
 - **H₂ Fulcher-α**：d³Πu⁻ から出る Q 枝だけを計算します（入力の `delta_N = [0]`）。R・P 枝は d³Πu⁺ が e³Σu⁺ と強く結合していて位置が合わないため、出力しません。実測スペクトルには R・P 枝や他の H₂ の線も現れます。また `T_rot` は d 状態の回転温度で、ガス温度そのものではありません。
 - **v1.0.0 からの修正**：v1.0.0 の `CO_Angstrom`、`CO_4thPositive`、`CO_3rdPositive`、`C2_Phillips`、`C2_DeslandresDAzambuja`、`O2_SchumannRunge`、`NO_gamma`、`NO_beta`、`CH_CX` には、高次項の欠落または帯原点の定義の取り違えによるずれがありました。大きいのは O₂ Schumann–Runge の高い v″（v″=14 で約 56 cm⁻¹ ≈ 0.6 nm）と CO Ångström の (0,3) 帯（約 0.7 nm）です。
+- **v1.9.0 からの修正**：`NO_gamma` と `NO_beta` の下の状態 X²Π の D_e を、1.023×10⁻⁵ から 5.34×10⁻⁶ cm⁻¹ に直しました。前の値は X²Π₃/₂ だけの実効値で、スピンの脱結合の効果を二重に数えていました。新しい値は同じ表の注 86（Johns ほか 1977）の D₀ で、全 v に使います。直した後の準位は、表の X²Π₃/₂ の実効値（B 1.72016、D 1.023×10⁻⁵）を B で 0.03 %、D で 2 % 以内で再現します。γ(0,0) 帯の線は、J″ = 20.5 で 0.005 nm、30.5 で 0.024 nm、45.5 で 0.11 nm、59.5 で 0.32 nm、長波長側へ動きました。帯頭との照合はまだしていません。
 
 ![built-in systems](docs/systems_overview.png)
 
