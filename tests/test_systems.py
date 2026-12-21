@@ -29,6 +29,23 @@ class TestSystems(unittest.TestCase):
                              - lo.constants(0)["B"] * lo.Lambda ** 2)
                     self.assertAlmostEqual(sy["origin_shift"], shift, delta=1e-3)
 
+    def test_NO_ground_state_effective_constants(self):
+        """X2Pi3/2 of NO, v = 0: the levels give the effective B and D that the table lists
+        from microwave and infrared spectra ([1.72016], [10.23e-6], note 86).  They are not
+        in the file: the spin uncoupling makes them out of B, D and A."""
+        import numpy as np
+        from diatomspec.hamiltonian import solve_level
+        for key in ("NO_gamma", "NO_beta"):
+            st = molecule_from_dict(systems.load_system(key)).states["X"]
+            J, E = [], []
+            for j, (_, lv) in solve_level(st, 0, 15.5).items():
+                if j >= 1.5:
+                    J.append(j)
+                    E.append(np.mean(sorted(q.energy for q in lv)[2:]))
+            c = np.polyfit((np.array(J) + 0.5) ** 2, E, 3)
+            self.assertAlmostEqual(c[2], 1.72016, delta=0.001)
+            self.assertAlmostEqual(-c[1] / 10.23e-6, 1.0, delta=0.03)
+
     def test_published_heads(self):
         """Band heads, origins and lines of tools/check_heads.py."""
         import pathlib

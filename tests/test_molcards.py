@@ -61,7 +61,7 @@ class TestForm(CardFolder):
             self.assertEqual(t, new["simulation"]["transitions"][0], key)
             err, warn = molcards.check(new)
             self.assertEqual(err, [], key)
-            if key not in ("AlCl_AX", "CO_3rdPositive", "H2_Fulcher", "NO_beta", "NO_gamma"):
+            if key not in ("AlCl_AX", "CO_3rdPositive", "H2_Fulcher"):
                 self.assertEqual(warn, [], key)
             q = cfg["system"]
             if q.get("placement") == "nu00" and key not in ("CO_3rdPositive", "CO_4thPositive"):

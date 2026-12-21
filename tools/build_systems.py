@@ -67,10 +67,13 @@ CO_A_SRC = ("G(v): we, wexe of H&H; weye, weze fitted to the origins of Table 4 
             + " because the higher terms of H&H note f are not listed")
 CO_X = {"weye": 0.010511, "weze": 5.74e-5}
 
-# NO X2Pi: expressions of Engleman et al. 1970, valid for v <= 16 (notes 85 and 86)
+# NO X2Pi: expressions of Engleman et al. 1970, valid for v <= 16 (notes 85 and 86).
+# D: D_0 = 5.34e-6 of Johns, Reid et al. 1977 (note 86; D_1 = 5.37e-6), used for all v.
+# The D of the table row, [10.23e-6], is an effective value of X2Pi3/2 alone: it contains
+# the spin uncoupling, which the Hamiltonian adds by itself.
 NO_X = {"Te": 61.581, "we": 1904.405, "wexe": 14.1870, "weye": 0.02400, "weze": -0.00093,
-        "Be": 1.70427, "alphae": 0.01728, "gammae": -0.000037}
-NO_X_SRC = "G(v), B_v of Engleman et al. 1970 (v <= 16, notes 85 and 86); "
+        "Be": 1.70427, "alphae": 0.01728, "gammae": -0.000037, "De": 5.34e-6}
+NO_X_SRC = "G(v), B_v of Engleman et al. 1970 (v <= 16, notes 85 and 86); De = D_0 of note 86; "
 
 # fmt: off
 SYSTEMS = [
