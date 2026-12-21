@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diatomspec"
-version = "1.8.0"
+version = "1.9.0"
 description = "Diatomic molecular spectra from spectroscopic constants (effective Hamiltonian, Hund's case (a) basis)"
 readme = "README.md"
 license = "MIT"
@@ -24,4 +24,4 @@ diatomspec-gui = "diatomspec.gui:main"
 packages = ["diatomspec", "diatomspec._vendor", "diatomspec._vendor.bolos"]
 
 [tool.setuptools.package-data]
-diatomspec = ["data/systems/*.toml", "data/atoms/*.csv", "data/icon.png", "_vendor/bolos/LICENSE.txt", "_vendor/bolos/ORIGIN.md"]
+diatomspec = ["data/systems/*.toml", "data/atoms/*.csv", "data/coverage.json", "data/icon.png", "_vendor/bolos/LICENSE.txt", "_vendor/bolos/ORIGIN.md"]

@@ -80,6 +80,39 @@ class TestIdentify(unittest.TestCase):
             self.assertEqual(rows[2][0], "peak")
             self.assertGreaterEqual(len(rows) - 3, len(r.peaks))
 
+    def test_position_only(self):
+        """Ar I with two lines far from the Boltzmann intensities: 'position', not lost."""
+        x = np.arange(690, 860, 0.05)
+        L = fit.system_component("Ar_I").lines
+        pos, inten = L.pos["wavelength_air"], L.intensity("emission", 9000.0).copy()
+        for w, f in ((750.387, 6.0), (763.511, 0.15)):
+            inten[np.abs(pos - w) < 0.01] *= f
+        gx, gy = convolve_lines(pos, inten, 690, 860, 0.01, "gaussian", 0.3)
+        y = np.interp(x, gx, gy / gy.max()) + 0.002 * np.random.default_rng(1).standard_normal(len(x))
+        # a line that belongs to no candidate
+        y += 0.3 * np.exp(-4 * np.log(2) * ((x - 720.0) / 0.3) ** 2)
+        r = identify.identify(x, y, ["Ar_I", "Ne_I", "Fe_I"], 0.3, T_exc=9000, refine=False)
+
+        def at(w):
+            return min(r.peaks, key=lambda p: abs(p.pos - w))
+        self.assertEqual(at(811.531).status, "match")
+        for w in (750.387, 763.511):
+            p = at(w)
+            self.assertEqual((p.status, p.best().key), ("position", "Ar_I"), w)
+            self.assertLess(p.best().chance, identify.MAX_CHANCE)
+        self.assertLess(at(750.387).explained, 0.5)
+        self.assertGreater(at(763.511).explained, 2)
+        self.assertEqual(at(720.0).status, "none")
+        c = {q.key: q for q in r.candidates}
+        self.assertTrue(c["Ar_I"].detected)
+        self.assertGreaterEqual(c["Ar_I"].positions, 2)
+        self.assertFalse(c["Ne_I"].detected or c["Ne_I"].positions)
+        self.assertFalse(c["Fe_I"].detected or c["Fe_I"].positions)
+
+    def test_short_names(self):
+        self.assertEqual([identify.short_name(k) for k in ("Ar_I", "N2p_FNS", "OH_AX")],
+                         ["Ar I", "N2+ FNS", "OH AX"])
+
     def test_errors(self):
         with self.assertRaises(ValueError):
             identify.identify(self.x, self.y, [], 0.3)

@@ -7,6 +7,8 @@ An atomic "system" is a TOML file in data/systems with an [atom] table:
     lines = "Ar_I.csv"          # in data/atoms (or a path)
     intensity = "boltzmann"     # or "nist"
 
+A card of the user carries its lines itself (lines = [{...}], see diatomspec.cards).
+
 The rows have the fields of the molecular line rows, so that the spectrum, the line
 table and the fit treat them alike:
 
@@ -28,7 +30,7 @@ from fractions import Fraction
 from types import SimpleNamespace
 
 from .paths import data_dir
-from .spectrum import air_to_vac
+from .spectrum import air_to_vac, vac_to_air
 
 DATA = data_dir() / "atoms"
 INTENSITY = {"boltzmann": "励起温度（ボルツマン分布）", "nist": "NIST の相対強度"}
@@ -74,9 +76,34 @@ def read_lines(path) -> list[dict]:
     return out
 
 
+def card_lines(atom: dict) -> list[dict]:
+    """Lines written in the card itself, with the fields of read_lines()."""
+    f = 8065.543937 if atom.get("energy_unit", "cm-1") == "eV" else 1.0
+    vacuum = atom.get("wavelength", "air") == "vacuum"
+    out = []
+    for q in atom["lines"]:
+        w = _float(q.get("wavelength"))
+        d = dict(lambda_air_nm=w, Aki=_float(q.get("Aki")), g_i=None, g_k=_float(q.get("g_k")),
+                 intens=_float(q.get("intens")), label=str(q.get("label", "")))
+        for k in ("Ei", "Ek"):
+            e = _float(q.get(k))
+            d[k] = None if e is None else e * f
+        if vacuum and w:
+            d.update(lambda_vac_nm=w, lambda_air_nm=float(vac_to_air(w)))
+        out.append(d)
+    return out
+
+
 def _term(conf, term, J):
     conf = (conf or "").split(".")[-1]
     return " ".join(x for x in (conf, term, f"J={J}" if J else "") if x)
+
+
+def transition(d) -> str:
+    """'4p 2[5/2] J=3 → 4s 2[3/2]* J=2' from the level columns of a line."""
+    up = _term(d.get("conf_k"), d.get("term_k"), d.get("J_k"))
+    lo = _term(d.get("conf_i"), d.get("term_i"), d.get("J_i"))
+    return f"{up} → {lo}" if up or lo else ""
 
 
 def atom_rows(cfg) -> list[dict]:
@@ -86,13 +113,13 @@ def atom_rows(cfg) -> list[dict]:
     mode = a.get("intensity", "boltzmann")
     if mode not in INTENSITY:
         raise ValueError(f"[atom] intensity は {' / '.join(INTENSITY)} のどれかです（{mode!r}）")
-    lines = read_lines(a["lines"])
+    lines = card_lines(a) if isinstance(a["lines"], list) else read_lines(a["lines"])
     rows = []
     for d in lines:
         lam = d["lambda_air_nm"]
         if lam is None:
             continue
-        lam_vac = float(air_to_vac(lam))
+        lam_vac = d.get("lambda_vac_nm") or float(air_to_vac(lam))
         nu = 1e7 / lam_vac
         if mode == "boltzmann":
             if not d["Aki"] or d["Ek"] is None or not d["g_k"]:
@@ -108,8 +135,7 @@ def atom_rows(cfg) -> list[dict]:
             p_u="", p_l="", ef_u="", ef_l="", F_u=0, F_l=0, idx_u=0, idx_l=0,
             Omega_u=0.0, Omega_l=0.0, N_u=math.nan, N_l=math.nan,
             branch="", band=sp, kind="atom",
-            label=f"{_term(d.get('conf_k'), d.get('term_k'), d.get('J_k'))} → "
-                  f"{_term(d.get('conf_i'), d.get('term_i'), d.get('J_i'))}",
+            label=d.get("label") or transition(d),
             wavenumber=nu, lambda_vac_nm=lam_vac, lambda_air_nm=lam,
             S_rot=strength, fcf=math.nan, R2=1.0, g_ns_u=g_u, g_ns_l=d["g_i"] or 1.0,
             A=d["Aki"], acc=d.get("acc", ""), nist_intensity=d["intens"],
